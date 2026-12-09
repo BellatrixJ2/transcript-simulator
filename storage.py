@@ -16,7 +16,8 @@ MAX_ITEMS = 50
 
 def _read(path: Path, default):
     try:
-        return json.loads(path.read_text("utf-8"))
+        # utf-8-sig: also accept files saved with a BOM (e.g. edited by hand in PowerShell / Notepad)
+        return json.loads(path.read_text("utf-8-sig"))
     except (FileNotFoundError, ValueError):
         return default
 

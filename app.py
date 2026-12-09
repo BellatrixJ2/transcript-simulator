@@ -18,7 +18,9 @@ from tkinter import filedialog, messagebox, ttk
 
 import customtkinter as ctk
 
+import diag
 import engine
+from lineview import LineView
 import models
 import noise
 import player
@@ -332,6 +334,12 @@ class App:
 
     # ------------------------------------------------------------------ first run: sample + tour
     def _maybe_onboard(self):
+        if self.store.settings.get("tour_running"):
+            # The app went away in the middle of the tour last time (crash / killed): never loop on it.
+            diag.log.warning("previous session ended during the tour; not starting it automatically")
+            self.store.settings["tour_running"] = False
+            self._mark_onboarded()
+            return
         if self.store.settings.get("onboarded"):
             return
         if any(i["id"] != tutorial.SAMPLE_ID for i in self.store.items):
@@ -358,13 +366,18 @@ class App:
                 # The sample ships as text only; its audio is made here, after installation.
                 if engine.needs_generation(sample, self.store.item_dir(sample["id"])):
                     self.start_generation(sample["id"])
+        diag.log.info("tour: start")
+        self.store.settings["tour_running"] = True  # cleared when the tour ends; see _maybe_onboard
+        self.store.save_settings()
         self.tour = tutorial.Tour(
             self, on_close=self._tour_closed,
             open_editor=lambda: Editor(self, self.store.get(tutorial.SAMPLE_ID) or self.current_item(), modal=False))
         self.tour.start()
 
     def _tour_closed(self):
+        diag.log.info("tour: finished")
         self.tour = None
+        self.store.settings["tour_running"] = False
         self._mark_onboarded()
 
     # ------------------------------------------------------------------ layout
@@ -422,6 +435,8 @@ class App:
                                    command=lambda: os.startfile(DATA_DIR) if DATA_DIR.exists() else None)
         self.more_menu.add_command(label=t("menu.github"), command=lambda: webbrowser.open(updater.RELEASES_PAGE))
         self.more_menu.add_command(label=t("menu.tutorial"), command=self.start_tour)
+        self.more_menu.add_command(label=t("menu.open_logs"),
+                                   command=lambda: os.startfile(diag.LOG_DIR) if diag.LOG_DIR.exists() else None)
         self.more_menu.add_separator()
         self.more_menu.add_command(label=t("menu.about"), command=lambda: messagebox.showinfo(
             t("menu.about"), t("about.text", app=APP_NAME, ver=__version__, data=USER_DIR)))
@@ -478,21 +493,12 @@ class App:
         tv.grid(row=2, column=0, sticky="nsew", padx=18)
         tv.grid_columnconfigure(0, weight=1)
         tv.grid_rowconfigure(0, weight=1)
-        self.tree = ttk.Treeview(tv, columns=("n", "speaker", "route", "text", "dur"), show="headings",
-                                 selectmode="browse", style="Buddy.Treeview")
-        for col, key, width, stretch in (("n", None, 44, False), ("speaker", "main.col_speaker", 130, False),
-                                         ("route", "main.col_channel", 160, False), ("text", "main.col_text", 400, True),
-                                         ("dur", "main.col_duration", 70, False)):
-            self.tree.heading(col, text=t(key) if key else "#", anchor="w")
-            self.tree.column(col, width=width, stretch=stretch, anchor="w")
-        self.tree.tag_configure("current", background=th.LIVE_ROW, foreground=th.TEAL_DEEP)
-        self.tree.tag_configure("pause", foreground=th.MUTED)
-        self.tree.grid(row=0, column=0, sticky="nsew", padx=(1, 0), pady=1)
-        sb = th.scrollbar(tv, self.tree.yview)
-        sb.grid(row=0, column=1, sticky="ns", padx=(0, 2), pady=4)
-        self.tree.configure(yscrollcommand=sb.set)
-        self.tree.bind("<Double-Button-1>", self._on_tree_double)
-        self.tree.bind("<Button-1>", self._on_tree_click)
+        self.shown_segments: list[dict] = []
+        self.lines = LineView(tv, ("#", t("main.col_speaker"), t("main.col_channel"), t("main.col_duration"),
+                                   t("main.col_text")),
+                              on_activate=lambda _row: self.play(from_selected=True),
+                              on_channel=self._on_channel_cell)
+        self.lines.grid(row=0, column=0, sticky="nsew", padx=1, pady=1)
         th.label(det, t("main.tip"), "hint").grid(row=3, column=0, sticky="w", padx=18, pady=(8, 14))
 
     def _build_devices(self, body):
@@ -769,24 +775,15 @@ class App:
             self.status_var.set(t("status.route_changed", speaker=speaker, route=route_label(route)))
         self.show_details()
 
-    def _on_tree_click(self, event):
-        if self.tree.identify_region(event.x, event.y) != "cell" or self.tree.identify_column(event.x) != "#3":
-            return None
-        row = self.tree.identify_row(event.y)
+    def _on_channel_cell(self, row: int):
+        """Click in a line's channel cell: switch that speaker between microphone and speaker."""
         item = self.current_item()
-        if not row or not item or self.playback is not None:
-            return None
-        speaker = self.tree.set(row, "speaker")
+        if not item or self.playback is not None or not (0 <= row < len(self.shown_segments)):
+            return
+        speaker = self.shown_segments[row].get("speaker")
         if speaker in item["speakers"]:
             cur = item["speakers"][speaker]["route"]
             self.set_route(speaker, "speaker" if cur == "mic" else "mic")
-            return "break"
-        return None
-
-    def _on_tree_double(self, event):
-        if self.tree.identify_column(event.x) == "#3":
-            return  # channel cell: single click already toggled it
-        self.play(from_selected=True)
 
     def _build_route_bar(self, item: dict | None):
         for w in self.route_frame.winfo_children():
@@ -805,10 +802,11 @@ class App:
             self.route_boxes.append(box)
 
     def show_details(self):
-        self.tree.delete(*self.tree.get_children())
         item = self.current_item()
         self._build_route_bar(item)
         if not item:
+            self.shown_segments = []
+            self.lines.set_rows([])
             self.title_lbl.configure(text=t("main.none_selected"))
             self.info_lbl.configure(text=t("main.start_hint"))
             self.ready_chip.grid_remove()
@@ -825,25 +823,21 @@ class App:
         else:
             self.info_lbl.configure(text=t("main.stale", lines=lines))
             th.set_chip(self.ready_chip, t("main.stale_chip"), "warning")
+        rows = []
         for i, s in enumerate(segments):
             if "pause" in s:
-                self.tree.insert("", "end", iid=str(i), values=(i + 1, "", "", t("main.pause_row", s=f"{s['pause']:g}"), ""),
-                                 tags=("pause",))
+                rows.append({"n": i + 1, "text": t("main.pause_row", s=f"{s['pause']:g}"), "pause": True})
             else:
                 cfg = item["speakers"].get(s["speaker"], {})
                 channel = route_label(cfg.get("route", "mic")) + (f" · {NOISE_MARK}" if cfg.get("noise") else "")
-                dur = f"{s['duration']:.1f}s" if ready else ""
-                self.tree.insert("", "end", iid=str(i), values=(i + 1, s["speaker"], channel, s["text"], dur))
+                rows.append({"n": i + 1, "speaker": s["speaker"], "channel": channel, "text": s["text"],
+                             "duration": f"{s['duration']:.1f}s" if ready else ""})
+        self.shown_segments = segments
+        self.lines.set_rows(rows)
         self._update_buttons()
 
     def _highlight(self, index: int | None):
-        for iid in self.tree.tag_has("current"):
-            tags = [x for x in self.tree.item(iid, "tags") if x != "current"]
-            self.tree.item(iid, tags=tags)
-        if index is not None and self.tree.exists(str(index)):
-            iid = str(index)
-            self.tree.item(iid, tags=list(self.tree.item(iid, "tags")) + ["current"])
-            self.tree.see(iid)
+        self.lines.highlight(index)
 
     def _update_buttons(self):
         busy = self.playback is not None or self.generating_id is not None
@@ -920,8 +914,8 @@ class App:
             self.start_generation(item["id"], then_play=True)
             return
         start = 0
-        if from_selected and self.tree.selection():
-            start = int(self.tree.selection()[0])
+        if from_selected and self.lines.selected is not None:
+            start = self.lines.selected
         devices = {"mic": self._device_index("mic"), "speaker": self._device_index("speaker"),
                    "monitor": self._device_index("monitor")}
         routes_used = {item["speakers"].get(s["speaker"], {}).get("route", "mic")
@@ -1067,7 +1061,10 @@ class App:
         if self.tour is not None:
             self.tour.on_close = None  # closing the app mid-tour doesn't count as having seen it
             self.tour.finish()
+            self.store.settings["tour_running"] = False  # a normal close, not a crash: offer it again
+            self.store.save_settings()
         self.preview_mixer.close()
+        diag.log.info("exit (normal)")
         self.root.destroy()
 
 
@@ -1175,7 +1172,7 @@ def selftest(out_path: str) -> int:
         import sounddevice
         import soundfile  # noqa: F401
         from kokoro_onnx.tokenizer import Tokenizer
-        phonemes = Tokenizer().phonemize("Good morning, how are you feeling today?", "en-us")
+        phonemes = Tokenizer(engine.espeak_config()).phonemize("Good morning, how are you feeling today?", "en-us")
         assert phonemes.strip(), "empty phonemes"
         beds = {k: round(float(abs(noise.load(k)).max()), 2) for k in noise.NOISE_TYPES if k != "custom"}
         th.load_fonts()
@@ -1226,6 +1223,7 @@ def main():
     if len(sys.argv) >= 3 and sys.argv[1] == "--selftest":
         sys.exit(selftest(sys.argv[2]))
     ui_check = sys.argv[2] if len(sys.argv) >= 3 and sys.argv[1] == "--ui-check" else None
+    diag.start(__version__)
     store = Store()
     set_language(store.settings.get("language", "en"))
     try:  # own taskbar group/icon instead of python.exe's when run from source
@@ -1234,6 +1232,7 @@ def main():
         pass
     th.load_fonts()
     root = ctk.CTk()
+    diag.watch_tk(root)
     th.init(root)
     th.set_window_icon(root)
     if models.missing():

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
+import os
 import re
 import threading
 from pathlib import Path
@@ -12,6 +14,8 @@ import soundfile as sf
 
 from i18n import t
 from paths import MODELS_DIR
+
+log = logging.getLogger("ts")
 
 MODEL_PATH = MODELS_DIR / "kokoro-v1.0.onnx"
 VOICES_PATH = MODELS_DIR / "voices-v1.0.bin"
@@ -150,6 +154,54 @@ class Cancelled(Exception):
     pass
 
 
+# ---------------------------------------------------------------- espeak-ng paths
+# espeak-ng (the phonemizer inside Kokoro) opens its data with narrow C file APIs. Given a path with
+# non-ASCII characters — e.g. an install under C:\Users\Erdem Şen\AppData\... — it can't find its data
+# and calls exit(), killing the whole app with no error. So it is always handed an ASCII-only path.
+
+# An 8.3 short path doesn't help: phonemizer resolves the path, which turns it back into the long one.
+
+def _ascii_copy(data_dir: Path) -> Path:
+    """Copy espeak-ng-data (~18 MB) once to an ASCII-only, machine-wide folder and return it."""
+    import shutil
+    files = sorted(p for p in data_dir.rglob("*") if p.is_file())
+    fingerprint = hashlib.sha1("|".join(f"{p.relative_to(data_dir)}:{p.stat().st_size}" for p in files)
+                               .encode("utf-8")).hexdigest()[:10]  # new espeak data -> new copy
+    candidates = [os.environ.get("PROGRAMDATA") or "", r"C:\ProgramData", os.environ.get("PUBLIC") or "", r"C:\Users\Public"]
+    last_error = None
+    for base in candidates:
+        if not base or not base.isascii():
+            continue
+        target = Path(base) / "TranscriptSimulator" / f"espeak-ng-data-{fingerprint}"
+        if (target / ".complete").exists():
+            return target
+        try:
+            tmp = target.with_name(target.name + ".tmp")
+            shutil.rmtree(tmp, ignore_errors=True)
+            shutil.copytree(data_dir, tmp)
+            shutil.rmtree(target, ignore_errors=True)
+            tmp.rename(target)
+            (target / ".complete").write_text("ok", encoding="ascii")
+            return target
+        except OSError as e:
+            last_error = e
+            log.warning("could not copy espeak-ng data to %s: %s", base, e)
+    raise OSError(f"No ASCII-only folder available for the speech engine's data: {last_error}")
+
+
+def espeak_config():
+    """EspeakConfig whose data path espeak-ng can always open (see the note above)."""
+    import espeakng_loader
+    from kokoro_onnx import EspeakConfig
+    lib, data = espeakng_loader.get_library_path(), Path(espeakng_loader.get_data_path())
+    data_path = str(data)
+    if not data_path.isascii():
+        data_path = str(_ascii_copy(data))
+        log.info("espeak-ng data at %s (install path is not ASCII: %s)", data_path, data)
+    # The DLL path may stay as is: it is loaded with LoadLibraryW, which handles any characters.
+    return EspeakConfig(lib_path=str(lib), data_path=data_path)
+
+
 class Engine:
     def __init__(self):
         self._kokoro = None
@@ -162,7 +214,7 @@ class Engine:
                 if not MODEL_PATH.exists() or not VOICES_PATH.exists():
                     raise FileNotFoundError(t("model.missing", path=MODEL_PATH.parent))
                 from kokoro_onnx import Kokoro
-                self._kokoro = Kokoro(str(MODEL_PATH), str(VOICES_PATH))
+                self._kokoro = Kokoro(str(MODEL_PATH), str(VOICES_PATH), espeak_config=espeak_config())
         return self._kokoro
 
     def synth(self, text: str, voice: str, speed: float = 1.0) -> np.ndarray:

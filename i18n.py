@@ -237,6 +237,7 @@ STRINGS: dict[str, tuple[str, str]] = {
     # --- sample + tutorial
     "sample.title": ("Sample – doctor visit", "Örnek – doktor muayenesi"),
     "menu.tutorial": ("Show tutorial", "Uygulama turunu göster"),
+    "menu.open_logs": ("Open log folder", "Log klasörünü aç"),
     "tour.step": ("Step {n} of {total}", "Adım {n} / {total}"),
     "tour.next": ("Next", "İleri"),
     "tour.back": ("Back", "Geri"),

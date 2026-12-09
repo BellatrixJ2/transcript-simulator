@@ -16,6 +16,7 @@ from ctypes import wintypes
 
 import customtkinter as ctk
 
+import diag
 import noise
 import theme as th
 from i18n import t
@@ -64,11 +65,29 @@ STEPS = [
 ]
 
 # ---------------------------------------------------------------- Win32 helpers
-_u, _g = ctypes.windll.user32, ctypes.windll.gdi32
-_u.SetWindowLongPtrW.restype = ctypes.c_ssize_t
-_u.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
-_u.GetWindowLongPtrW.restype = ctypes.c_ssize_t
-_u.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
+# Private DLL objects with full prototypes: handles are pointer-sized (no 32-bit truncation), and
+# the prototypes don't leak into ctypes.windll, which customtkinter uses with its own conventions.
+_u, _g = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")
+_H = ctypes.c_void_p
+for _name, _res, _args in (
+    ("SetWindowLongPtrW", ctypes.c_ssize_t, [_H, ctypes.c_int, ctypes.c_ssize_t]),
+    ("GetWindowLongPtrW", ctypes.c_ssize_t, [_H, ctypes.c_int]),
+    ("GetClientRect", wintypes.BOOL, [_H, ctypes.POINTER(wintypes.RECT)]),
+    ("ClientToScreen", wintypes.BOOL, [_H, ctypes.POINTER(wintypes.POINT)]),
+    ("GetWindowDC", _H, [_H]),
+    ("ReleaseDC", ctypes.c_int, [_H, _H]),
+    ("PrintWindow", wintypes.BOOL, [_H, _H, wintypes.UINT]),
+):
+    getattr(_u, _name).restype, getattr(_u, _name).argtypes = _res, _args
+for _name, _res, _args in (
+    ("CreateCompatibleDC", _H, [_H]),
+    ("CreateCompatibleBitmap", _H, [_H, ctypes.c_int, ctypes.c_int]),
+    ("SelectObject", _H, [_H, _H]),
+    ("DeleteObject", wintypes.BOOL, [_H]),
+    ("DeleteDC", wintypes.BOOL, [_H]),
+    ("GetDIBits", ctypes.c_int, [_H, _H, wintypes.UINT, wintypes.UINT, ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT]),
+):
+    getattr(_g, _name).restype, getattr(_g, _name).argtypes = _res, _args
 GWLP_HWNDPARENT, GWL_EXSTYLE, WS_EX_NOACTIVATE = -8, -20, 0x08000000
 
 
@@ -110,21 +129,31 @@ def _snapshot(win: tk.Misc):
     if w <= 0 or ht <= 0:
         return None
     dc = _u.GetWindowDC(h)
+    if not dc:
+        return None
     mdc = _g.CreateCompatibleDC(dc)
     bmp = _g.CreateCompatibleBitmap(dc, w, ht)
-    _g.SelectObject(mdc, bmp)
-    _u.PrintWindow(h, mdc, 3)  # PW_CLIENTONLY | PW_RENDERFULLCONTENT
-    hdr = (ctypes.c_byte * 40)()
-    ctypes.c_int32.from_buffer(hdr, 0).value = 40
-    ctypes.c_int32.from_buffer(hdr, 4).value = w
-    ctypes.c_int32.from_buffer(hdr, 8).value = -ht
-    ctypes.c_int16.from_buffer(hdr, 12).value = 1
-    ctypes.c_int16.from_buffer(hdr, 14).value = 32
-    buf = ctypes.create_string_buffer(w * ht * 4)
-    _g.GetDIBits(mdc, bmp, 0, ht, buf, hdr, 0)
-    _g.DeleteObject(bmp)
-    _g.DeleteDC(mdc)
-    _u.ReleaseDC(h, dc)
+    try:
+        if not mdc or not bmp:
+            return None
+        old = _g.SelectObject(mdc, bmp)
+        _u.PrintWindow(h, mdc, 3)  # PW_CLIENTONLY | PW_RENDERFULLCONTENT
+        _g.SelectObject(mdc, old)  # a bitmap can't be deleted while selected into a DC (that leaked it)
+        hdr = (ctypes.c_byte * 44)()  # BITMAPINFO: header + one colour entry
+        ctypes.c_int32.from_buffer(hdr, 0).value = 40
+        ctypes.c_int32.from_buffer(hdr, 4).value = w
+        ctypes.c_int32.from_buffer(hdr, 8).value = -ht
+        ctypes.c_int16.from_buffer(hdr, 12).value = 1
+        ctypes.c_int16.from_buffer(hdr, 14).value = 32
+        buf = ctypes.create_string_buffer(w * ht * 4)
+        if _g.GetDIBits(mdc, bmp, 0, ht, buf, hdr, 0) != ht:
+            return None
+    finally:
+        if bmp:
+            _g.DeleteObject(bmp)
+        if mdc:
+            _g.DeleteDC(mdc)
+        _u.ReleaseDC(h, dc)
     return Image.frombuffer("RGBA", (w, ht), buf, "raw", "BGRA", 0, 1).convert("RGB")
 
 
@@ -159,6 +188,7 @@ class Backdrop:
         self.blocker.bind("<Button-1>", lambda _e: on_click())
         self._images = []
         self.visible = False
+        self.blur_ok = True
 
     def set_hole(self, widget: tk.Misc | None, click_through: bool) -> None:
         self.click_through = click_through
@@ -178,16 +208,21 @@ class Backdrop:
             cx, cy, cw, ch = _client_rect(self.frame)
         except tk.TclError:
             return
-        shot = _snapshot(self.frame) if Image is not None else None
-        if shot is not None:
-            blurred = shot.filter(ImageFilter.GaussianBlur(radius=7))
-            image = Image.blend(blurred, Image.new("RGB", shot.size, _rgb(th.INK)), 0.58)
-            if self.hole:
-                x, y, w, h = self.hole
-                ImageDraw.Draw(image).rounded_rectangle([x - 4, y - 4, x + w + 3, y + h + 3], radius=12,
-                                                        outline=_rgb(th.BRAND), width=3)
-        else:
-            image = None
+        image = None
+        if Image is not None and self.blur_ok:
+            try:
+                shot = _snapshot(self.frame)
+                if shot is not None:
+                    blurred = shot.filter(ImageFilter.GaussianBlur(radius=7))
+                    image = Image.blend(blurred, Image.new("RGB", shot.size, _rgb(th.INK)), 0.58)
+                    if self.hole:
+                        x, y, w, h = self.hole
+                        ImageDraw.Draw(image).rounded_rectangle([x - 4, y - 4, x + w + 3, y + h + 3], radius=12,
+                                                                outline=_rgb(th.BRAND), width=3)
+            except Exception:
+                # never let the decoration take the tour down: fall back to a plain dark cover
+                diag.log.exception("tour backdrop: blur failed, using a plain dark cover")
+                self.blur_ok, image = False, None
         if self.hole:
             x, y, w, h = self.hole
             boxes = [(0, 0, cw, y), (0, y + h, cw, ch - y - h), (0, y, x, h), (x + w, y, cw - x - w, h)]
@@ -199,9 +234,14 @@ class Backdrop:
                 win.withdraw()
                 continue
             if image is not None:
-                photo = ImageTk.PhotoImage(image.crop((bx, by, bx + bw, by + bh)), master=win)
-                lbl.configure(image=photo)
-                self._images.append(photo)
+                try:
+                    photo = ImageTk.PhotoImage(image.crop((bx, by, bx + bw, by + bh)), master=win)
+                    lbl.configure(image=photo)
+                    self._images.append(photo)
+                except Exception:
+                    diag.log.exception("tour backdrop: could not show the blurred image")
+                    self.blur_ok = False
+                    lbl.configure(image="")
             win.geometry(f"{bw}x{bh}+{cx + bx}+{cy + by}")
             if self.visible and win.state() == "withdrawn":  # deiconify also raises, so only when hidden
                 win.deiconify()
@@ -336,6 +376,7 @@ class Tour:
         self._end_action()
         self.index = index
         key, target, action = STEPS[index]
+        diag.log.info("tour: step %d %s", index + 1, key)
         sample = self.app.store.get(SAMPLE_ID)
         self.step_chip.configure(text=f"  {t('tour.step', n=index + 1, total=len(STEPS))}  ")
         self.title.configure(text=t(f"tour.{key}.title"))

@@ -618,8 +618,12 @@ class App:
         default_name = next((n for i, n in self.devices if i == default), "")
         if default_name not in real:  # Windows default may itself be the cable
             default_name = real[0] if real else ""
-        cable = (next((n for n in names if "cable input" in n.lower()), None)
-                 or next((n for n in names if "vb-audio" in n.lower()), None))
+        # The cable's playback side: renamed to "Virtual Microphone" by our installer, "CABLE Input"
+        # by default; never the extra 16-channel endpoint.
+        vb = [n for n in names if "vb-audio" in n.lower() and "16" not in n]
+        cable = (next((n for n in vb if n.lower().startswith("virtual microphone")), None)
+                 or next((n for n in vb if "cable input" in n.lower()), None)
+                 or (vb[0] if vb else None))
         saved = self.store.settings
         wanted = {
             "mic": saved.get("mic_device") or cable or "",

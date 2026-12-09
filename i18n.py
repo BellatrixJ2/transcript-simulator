@@ -152,11 +152,11 @@ STRINGS: dict[str, tuple[str, str]] = {
     "play.no_mic_title": ("No virtual microphone", "Sanal mikrofon yok"),
     "play.no_mic": ("No virtual cable is selected for the 🎤 Microphone channel.\n\n"
                     "Microphone simulation needs VB-Audio Virtual Cable (Help → Install VB-Audio Virtual Cable). "
-                    "Then press ⟳ Refresh and pick \"CABLE Input\" for the Microphone channel.\n\n"
+                    "Then press ⟳ Refresh and pick \"Virtual Microphone\" (or \"CABLE Input\") for the Microphone channel.\n\n"
                     "To play the whole conversation through the speakers, set the speakers' channel to 🔊 Speaker.",
                     "🎤 Mikrofon kanalı için bir sanal kablo seçilmedi.\n\n"
                     "Mikrofon simülasyonu için VB-Audio Virtual Cable gerekli (Yardım → VB-Audio Virtual Cable'ı kur). "
-                    "Kurduktan sonra ⟳ Yenile'ye basın ve Mikrofon kanalında \"CABLE Input\" seçin.\n\n"
+                    "Kurduktan sonra ⟳ Yenile'ye basın ve Mikrofon kanalında \"Virtual Microphone\" (ya da \"CABLE Input\") seçin.\n\n"
                     "Tüm konuşmayı hoparlörden çalmak istiyorsanız konuşmacıların kanalını 🔊 Hoparlör yapın."),
     "play.no_speaker_title": ("No device selected", "Cihaz seçilmedi"),
     "play.no_speaker": ("Choose an output device for the 🔊 Speaker channel.",

@@ -15,6 +15,8 @@ dictation, ambient-scribe and telehealth apps (web or desktop) with repeatable a
    Yönetici izni gerekmez.
 2. "VB-Audio Virtual Cable'ı indir ve kur" seçeneği işaretli kalsın. Windows bir kez yönetici onayı (UAC) ister.
    Kurulumdan sonra varsayılan ses cihazlarınız otomatik olarak eski haline getirilir.
+   Kurulum, uygulamanın sesi gönderdiği kablo cihazını ("CABLE Input") **Virtual Microphone** olarak
+   yeniden adlandırır. Cihaza daha önce kendiniz bir ad verdiyseniz o ad korunur.
 3. İlk açılışta ses modeli bir kez indirilir (~340 MB).
 
 Güncellemeler: **Yardım → Güncellemeleri denetle**. Uygulama açılışta da günde iki kez kendisi kontrol eder.

@@ -1184,6 +1184,8 @@ def selftest(out_path: str) -> int:
         fonts_ok = th.FONT == "Inter"
         root.destroy()
         assert th.ICON_FILE.exists() and th.LOGO_FILE.exists(), "icon assets missing"
+        assert tutorial.Image is not None, "Pillow missing: the tour backdrop would not be blurred"
+        assert tutorial.SAMPLE_FILE.exists(), "sample transcript missing"
         lines = [f"OK {__version__}", f"phonemes: {phonemes}",
                  f"portaudio: {sounddevice.get_portaudio_version()[1]}", f"noise beds: {beds}",
                  f"ui: customtkinter {ctk.__version__}, font Inter={fonts_ok}"]

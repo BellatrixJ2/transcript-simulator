@@ -284,13 +284,13 @@ STRINGS: dict[str, tuple[str, str]] = {
                        "Oynat'a basın. Kısa geri sayım sırasında test ettiğiniz uygulamada kaydı başlatın. "
                        "İstediğiniz an duraklatabilir ya da durdurabilirsiniz.\n\nÖrneğin sesi arka planda hazırlanıyor, "
                        "birkaç saniye içinde hazır olacak."),
-    "tour.new.title": ("Add your own transcripts", "Kendi transcript'lerinizi ekleyin"),
-    "tour.new.body": ("Click ＋ New to add a transcript of your own, or ✎ Edit to change the selected one. "
-                      "Both open the transcript editor.\n\nClick Next and we'll open the editor on the sample to "
-                      "show you around. Nothing will be changed.",
-                      "Kendi transcript'inizi eklemek için ＋ Yeni'ye, seçili olanı değiştirmek için ✎ Düzenle'ye "
-                      "basın. İkisi de transcript editörünü açar.\n\nİleri'ye basın, editörü örnek üzerinde açıp "
-                      "tanıtalım. Hiçbir şey değiştirilmeyecek."),
+    "tour.new.title": ("Open the editor", "Editörü açın"),
+    "tour.new.body": ("＋ New adds a transcript of your own and ✎ Edit changes the selected one; both open the "
+                      "transcript editor.\n\nNow click the highlighted ✎ Edit button to open the sample in the "
+                      "editor. Nothing will be changed.",
+                      "＋ Yeni kendi transcript'inizi ekler, ✎ Düzenle seçili olanı değiştirir; ikisi de transcript "
+                      "editörünü açar.\n\nŞimdi örneği editörde açmak için vurgulanan ✎ Düzenle butonuna tıklayın. "
+                      "Hiçbir şey değiştirilmeyecek."),
     "tour.editor_title.title": ("The transcript editor", "Transcript editörü"),
     "tour.editor_title.body": ("Give the transcript a title so you can find it in the list later. "
                                "“Load from file…” reads a .txt, .vtt or .srt file instead of pasting.",

@@ -33,6 +33,15 @@ $p = Start-Process "dist\TranscriptSimulator\TranscriptSimulator.exe" -ArgumentL
 Get-Content $out | Write-Host
 if ($p.ExitCode -ne 0) { throw "Self-test failed" }
 
+# Start the real app and check its main window actually becomes visible (v1.2.0 regression).
+$ui = Join-Path $env:TEMP "ts-uicheck.txt"
+Remove-Item $ui -ErrorAction SilentlyContinue
+$p = Start-Process "dist\TranscriptSimulator\TranscriptSimulator.exe" -ArgumentList "--ui-check", "`"$ui`"" -PassThru
+if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "UI check timed out" }
+$result = Get-Content $ui -ErrorAction SilentlyContinue
+Write-Host "UI check: $result"
+if ($result -notmatch "^(OK|SKIP)") { throw "UI check failed: main window not visible" }
+
 $iscc = @(
     (Get-Command iscc -ErrorAction SilentlyContinue).Source,
     "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",

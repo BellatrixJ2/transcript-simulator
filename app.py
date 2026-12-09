@@ -1145,9 +1145,31 @@ def selftest(out_path: str) -> int:
     return code
 
 
+def _show(root) -> None:
+    """Bring the main window up. Must run after mainloop() has started: on Windows, CTk's first
+    mainloop() hides the window to recolour the title bar and never re-shows it if withdraw()
+    was ever called before — which left v1.2.0 running with an invisible window."""
+    try:
+        root.deiconify()
+        root.lift()
+        root.focus_force()
+    except tk.TclError:
+        pass
+
+
+def _ui_check(root, out_path: str) -> None:
+    """Build check: is the main window really on screen a few seconds after start?"""
+    root.update_idletasks()
+    visible = bool(root.winfo_viewable()) and root.state() == "normal"
+    with open(out_path, "w", encoding="utf-8") as f:
+        f.write(f"{'OK' if visible else 'FAIL'} visible={visible} state={root.state()} {__version__}")
+    root.destroy()
+
+
 def main():
     if len(sys.argv) >= 3 and sys.argv[1] == "--selftest":
         sys.exit(selftest(sys.argv[2]))
+    ui_check = sys.argv[2] if len(sys.argv) >= 3 and sys.argv[1] == "--ui-check" else None
     store = Store()
     set_language(store.settings.get("language", "en"))
     try:  # own taskbar group/icon instead of python.exe's when run from source
@@ -1158,12 +1180,19 @@ def main():
     root = ctk.CTk()
     th.init(root)
     th.set_window_icon(root)
-    root.withdraw()
-    if not ensure_models(root):
-        root.destroy()
-        return
-    root.deiconify()
+    if models.missing():
+        if ui_check:  # needs the model; the build machine may not have it
+            Path(ui_check).write_text("SKIP no model", encoding="utf-8")
+            root.destroy()
+            return
+        root.withdraw()  # only the download dialog is shown until the model is there
+        if not ensure_models(root):
+            root.destroy()
+            return
     App(root, store)
+    root.after(50, lambda: _show(root))
+    if ui_check:
+        root.after(4000, lambda: _ui_check(root, ui_check))
     root.mainloop()
 
 

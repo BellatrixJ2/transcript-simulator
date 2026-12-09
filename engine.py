@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
+from i18n import t
 from paths import MODELS_DIR
 
 MODEL_PATH = MODELS_DIR / "kokoro-v1.0.onnx"
@@ -22,8 +23,7 @@ DEFAULT_VOICES = ["af_heart", "am_michael", "bf_emma", "am_fenrir", "af_bella", 
 # Kokoro's highest-graded English voices.
 RECOMMENDED = {"af_heart", "af_bella", "af_nicole", "am_fenrir", "am_michael", "am_puck",
                "bf_emma", "bm_george", "bm_fable"}
-_KIND = {"af": "US kadın", "am": "US erkek", "bf": "UK kadın", "bm": "UK erkek"}
-_KIND_ORDER = list(_KIND)
+_KIND_ORDER = ["af", "am", "bf", "bm"]
 
 PREVIEW_TEXT = "Hi there. This is how I will sound in your test conversation."
 
@@ -33,13 +33,14 @@ PREVIEW_TEXT = "Hi there. This is how I will sound in your test conversation."
 def voice_names() -> list[str]:
     """English voices in the voice pack, recommended ones first within each group."""
     with np.load(VOICES_PATH) as pack:
-        names = [n for n in pack.files if n[:2] in _KIND]
+        names = [n for n in pack.files if n[:2] in _KIND_ORDER]
     return sorted(names, key=lambda n: (_KIND_ORDER.index(n[:2]), n not in RECOMMENDED, n))
 
 
 def voice_label(voice: str) -> str:
     star = " ★" if voice in RECOMMENDED else ""
-    return f"{voice[3:].capitalize()} · {_KIND.get(voice[:2], voice[:2])}{star}"
+    kind = t(f"voice.{voice[:2]}") if voice[:2] in _KIND_ORDER else voice[:2]
+    return f"{voice[3:].capitalize()} · {kind}{star}"
 
 
 # ---------------------------------------------------------------- parsing
@@ -159,9 +160,7 @@ class Engine:
         with self._load_lock:
             if self._kokoro is None:
                 if not MODEL_PATH.exists() or not VOICES_PATH.exists():
-                    raise FileNotFoundError(
-                        f"Model dosyaları bulunamadı: {MODEL_PATH.parent}\n"
-                        "README.md'deki kurulum adımlarına bakın.")
+                    raise FileNotFoundError(t("model.missing", path=MODEL_PATH.parent))
                 from kokoro_onnx import Kokoro
                 self._kokoro = Kokoro(str(MODEL_PATH), str(VOICES_PATH))
         return self._kokoro

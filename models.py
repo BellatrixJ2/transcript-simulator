@@ -6,6 +6,7 @@ import threading
 import urllib.request
 from pathlib import Path
 
+from i18n import t
 from paths import MODELS_DIR
 
 _BASE = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
@@ -46,7 +47,7 @@ def download_file(url: str, dest: Path, sha256: str | None, progress=None,
                 if progress:
                     progress(done, total)
         if sha256 and digest.hexdigest().lower() != sha256.lower():
-            raise IOError(f"{dest.name}: indirilen dosya doğrulanamadı (SHA-256 uyuşmuyor).")
+            raise IOError(t("dl.sha_mismatch", name=dest.name))
         tmp.replace(dest)
     finally:
         tmp.unlink(missing_ok=True)

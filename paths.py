@@ -8,6 +8,9 @@ from pathlib import Path
 FROZEN = getattr(sys, "frozen", False)
 # Folder that holds the program itself (read-only once installed).
 APP_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
+# Files bundled with the program (assets/); PyInstaller unpacks them under _MEIPASS.
+RESOURCE_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR))
+ASSETS_DIR = RESOURCE_DIR / "assets"
 # Per-user, writable: transcripts, audio, settings and the downloaded TTS model.
 USER_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "TranscriptSimulator"
 MODELS_DIR = USER_DIR / "models"

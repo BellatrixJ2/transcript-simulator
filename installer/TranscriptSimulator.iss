@@ -31,13 +31,13 @@ UninstallDisplayIcon={app}\{#AppExe}
 UninstallDisplayName={#AppName}
 SetupLogging=yes
 
+; English only, no language prompt. The app's own language can be switched inside the app.
 [Languages]
-Name: "turkish"; MessagesFile: "compiler:Languages\Turkish.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "vbcable"; Description: "VB-Audio Virtual Cable'ı indir ve kur (mikrofon simülasyonu için gerekli; kuruluysa atlanır)"
-Name: "desktopicon"; Description: "Masaüstü kısayolu oluştur"
+Name: "vbcable"; Description: "Download and install VB-Audio Virtual Cable (needed for microphone simulation; skipped if already installed)"
+Name: "desktopicon"; Description: "Create a desktop shortcut"
 
 [InstallDelete]
 ; Drop files of the previous version so nothing stale is left behind.
@@ -52,9 +52,9 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
 
 [Run]
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\tools\install_vbcable.ps1"""; StatusMsg: "VB-Audio Virtual Cable indiriliyor ve kuruluyor…"; Tasks: vbcable; Flags: runhidden waituntilterminated
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\tools\install_vbcable.ps1"""; StatusMsg: "Downloading and installing VB-Audio Virtual Cable…"; Tasks: vbcable; Flags: runhidden waituntilterminated
 ; Not skipped in silent mode: after an in-app update the app starts again by itself.
-Filename: "{app}\{#AppExe}"; Description: "{#AppName} uygulamasını başlat"; Flags: nowait postinstall
+Filename: "{app}\{#AppExe}"; Description: "Launch {#AppName}"; Flags: nowait postinstall
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\_internal"

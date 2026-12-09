@@ -11,6 +11,7 @@ import numpy as np
 import sounddevice as sd
 import soundfile as sf
 
+import noise
 from engine import SAMPLE_RATE, gap_after
 
 
@@ -188,6 +189,38 @@ class Playback(threading.Thread):
         with com_thread():
             self._run()
 
+    # -- background noise
+    def _noisy(self, seg: dict | None) -> bool:
+        return bool(seg and "text" in seg and self.item["speakers"].get(seg["speaker"], {}).get("noise"))
+
+    def _read(self, seg: dict) -> np.ndarray:
+        audio, _ = sf.read(str(self.item_dir / f"{seg['key']}.wav"), dtype="float32")
+        return audio[:, 0] if audio.ndim > 1 else audio
+
+    def _prepare_noise(self, segs: list[dict]) -> None:
+        """One looping bed for the item, and a fixed noise gain per speaker from their speech level."""
+        self._noise_src, self._noise_gain = None, {}
+        noisy = {s["speaker"] for s in segs if self._noisy(s)}
+        if not noisy:
+            return
+        cfg = {**noise.DEFAULT_NOISE, **(self.item.get("noise") or {})}
+        self._noise_src = noise.NoiseSource(noise.load(cfg["type"], cfg.get("file", "")))
+        for spk in noisy:
+            levels = [noise.speech_rms(self._read(s)) for s in segs if "text" in s and s["speaker"] == spk]
+            self._noise_gain[spk] = noise.gain_for(float(np.median(levels)), float(cfg["snr"]))
+
+    def _with_noise(self, segs: list[dict], i: int, audio: np.ndarray, gap: float) -> tuple[np.ndarray, float]:
+        """Mix noise under line i. While the same speaker continues, the noise also fills the gap
+        to their next line (returned gap becomes 0) so it does not drop out between lines."""
+        seg = segs[i]
+        same = lambda j: 0 <= j < len(segs) and self._noisy(segs[j]) and segs[j]["speaker"] == seg["speaker"]
+        continues = same(i + 1)
+        n_gap = int(gap * SAMPLE_RATE) if continues else 0
+        bed = self._noise_src.take(len(audio) + n_gap) * self._noise_gain[seg["speaker"]]
+        bed = noise.fade(bed, fade_in=not same(i - 1), fade_out=not continues)
+        bed[: len(audio)] += audio
+        return np.clip(bed, -1.0, 1.0), (0.0 if continues else gap)
+
     def _run(self) -> None:
         stopped = False
         try:
@@ -199,6 +232,7 @@ class Playback(threading.Thread):
                 needed.add(self.devices["monitor"])
             for d in needed:
                 self._out(d)
+            self._prepare_noise(segs)
 
             for n in range(int(self.start_delay), 0, -1):
                 self.events.put(("countdown", n))
@@ -211,18 +245,19 @@ class Playback(threading.Thread):
             for i in range(self.start_index, len(segs)):
                 seg = segs[i]
                 self.events.put(("segment", i))
+                gap = gap_after(self.item, i)
                 if "pause" in seg:
                     ok = self._wait(seg["pause"])
                 else:
-                    audio, _ = sf.read(str(self.item_dir / f"{seg['key']}.wav"), dtype="float32")
-                    if audio.ndim > 1:
-                        audio = audio[:, 0]
+                    audio = self._read(seg)
+                    if self._noisy(seg):
+                        audio, gap = self._with_noise(segs, i, audio, gap)
                     targets = {self.devices[routes.get(seg["speaker"], "mic")]}
                     if self.devices.get("monitor") is not None:
                         targets.add(self.devices["monitor"])
                     ok = self._play(audio, [self._out(d) for d in targets])
                 if ok:
-                    ok = self._wait(gap_after(self.item, i))
+                    ok = self._wait(gap)
                 if not ok:
                     stopped = True
                     return

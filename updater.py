@@ -9,6 +9,7 @@ import threading
 import urllib.request
 from pathlib import Path
 
+from i18n import t
 from models import USER_AGENT, download_file
 from version import GITHUB_REPO, __version__
 
@@ -36,7 +37,7 @@ def check_latest() -> dict | None:
     assets = {a["name"]: a["browser_download_url"] for a in release.get("assets", [])}
     setup = next((n for n in assets if n.lower().endswith(".exe") and "setup" in n.lower()), None)
     if not setup:
-        raise RuntimeError(f"{latest} sürümünde kurulum dosyası bulunamadı.")
+        raise RuntimeError(t("update.no_setup", ver=latest))
     return {
         "version": latest.lstrip("v"),
         "notes": (release.get("body") or "").strip(),
@@ -61,4 +62,4 @@ def launch_installer(path: Path) -> None:
     params = "/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS"
     rc = ctypes.windll.shell32.ShellExecuteW(None, "open", str(path), params, None, 1)
     if rc <= 32:
-        raise OSError(f"Kurulum başlatılamadı (kod {rc}).")
+        raise OSError(t("update.launch_failed", code=rc))

@@ -1,7 +1,7 @@
 # PyInstaller spec — build with build.ps1
 from PyInstaller.utils.hooks import collect_all
 
-datas, binaries, hiddenimports = [], [], []
+datas, binaries, hiddenimports = [("assets", "assets")], [], []
 # Packages that ship data files / native libs PyInstaller does not find on its own
 # (espeak-ng DLL + voice data, kokoro config, phonemizer/language data).
 for pkg in ("kokoro_onnx", "espeakng_loader", "phonemizer"):

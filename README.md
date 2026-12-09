@@ -35,6 +35,28 @@ Yeni sürüm indirilir, sessizce kurulur ve uygulama yeniden açılır. Kayıtla
 2. **▶ Oynat**. "Başlamadan önce bekle" süresi boyunca test uygulamasında kaydı başlatın.
 3. Bir satıra çift tıklarsanız oynatma o satırdan başlar. Kanal hücresine tıklarsanız o konuşmacının kanalı 🎤/🔊 arasında değişir.
 
+### Arka plan gürültüsü
+
+Editördeki konuşmacı tablosunda her konuşmacı için **Background noise** kutucuğu var. İşaretlenen
+konuşmacının satırları çalınırken altına gürültü karışır. Gürültü aynı konuşmacının ardışık satırları
+arasında kesilmez, başında ve sonunda yumuşak geçiş olur. Tür ve seviye tablonun altından seçilir,
+**▶ Listen** ile önizlenir:
+
+| Tür | Açıklama |
+|---|---|
+| Crowd chatter | Bekleme salonu / kafe uğultusu (8 sentetik ses + oda yankısı, `tools/make_babble.py`) |
+| Fan / air conditioning | Alçak frekanslı uğultu + hafif motor sesi |
+| Pink / White noise | Standart test gürültüleri |
+| Custom audio file | Kendi kaydınız (WAV/FLAC/OGG/MP3), döngüyle çalınır |
+
+Seviye, o konuşmacının konuşma seviyesine göre **SNR** olarak ayarlanır: 20 dB (hafif), 10, 5, 0 dB (çok yoğun).
+Gürültü oynatma sırasında karıştırılır, bu yüzden ayar değiştirmek sesi yeniden üretmeyi gerektirmez.
+
+### Dil
+
+Arayüz varsayılan olarak İngilizce açılır. **Language / Dil** menüsünden Türkçe seçilebilir; değişiklik
+uygulama yeniden başlatılınca geçerli olur.
+
 ### Transcript formatı
 
 ```

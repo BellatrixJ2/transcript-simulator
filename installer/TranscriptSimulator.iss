@@ -52,8 +52,9 @@ Source: "..\dist\TranscriptSimulator\*"; DestDir: "{app}"; Flags: ignoreversion 
 Source: "install_vbcable.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
+; IconFilename is explicit so Explorer re-reads the icon instead of reusing a cached one.
+Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"; IconFilename: "{app}\{#AppExe}"
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; IconFilename: "{app}\{#AppExe}"; Tasks: desktopicon
 
 [Run]
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\tools\install_vbcable.ps1"""; StatusMsg: "Downloading and installing VB-Audio Virtual Cable…"; Tasks: vbcable; Flags: runhidden waituntilterminated

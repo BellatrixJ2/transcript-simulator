@@ -23,6 +23,7 @@ import models
 import noise
 import player
 import theme as th
+import tutorial
 import updater
 from i18n import get_language, set_language, t
 from paths import DATA_DIR, FROZEN, USER_DIR, VBCABLE_SCRIPT
@@ -74,7 +75,7 @@ def _grab_when_visible(win: tk.Toplevel) -> None:
 # =========================================================================== editor
 
 class Editor(ctk.CTkToplevel):
-    def __init__(self, app: "App", item: dict | None):
+    def __init__(self, app: "App", item: dict | None, modal: bool = True):
         super().__init__(app.root, fg_color=th.PANEL)
         th.set_window_icon(self)
         self.app, self.item = app, item
@@ -90,7 +91,7 @@ class Editor(ctk.CTkToplevel):
         src = item or {}
 
         # -- title
-        top = th.card(self)
+        top = self.title_card = th.card(self)
         top.grid(row=0, column=0, sticky="ew", padx=16, pady=(16, 8))
         top.grid_columnconfigure(1, weight=1)
         th.label(top, t("editor.name"), "label").grid(row=0, column=0, padx=(16, 10), pady=14)
@@ -99,7 +100,7 @@ class Editor(ctk.CTkToplevel):
         th.button(top, t("editor.load_file"), self._load_file, "secondary", "sm").grid(row=0, column=2, padx=14)
 
         # -- transcript
-        tc = th.card(self)
+        tc = self.text_card = th.card(self)
         tc.grid(row=1, column=0, sticky="nsew", padx=16, pady=8)
         tc.grid_columnconfigure(0, weight=1)
         tc.grid_rowconfigure(2, weight=1)
@@ -118,10 +119,10 @@ class Editor(ctk.CTkToplevel):
         sc.grid(row=2, column=0, sticky="ew", padx=16, pady=8)
         sc.grid_columnconfigure(0, weight=1)
         th.label(sc, t("editor.speakers"), "title").grid(row=0, column=0, sticky="w", padx=16, pady=(14, 6))
-        self.spk_grid = ctk.CTkFrame(sc, fg_color="transparent")
+        self.spk_grid = ctk.CTkFrame(sc, fg_color="transparent", corner_radius=10)
         self.spk_grid.grid(row=1, column=0, sticky="ew", padx=12)
         th.separator(sc).grid(row=2, column=0, sticky="ew", padx=16, pady=(10, 0))
-        nf = ctk.CTkFrame(sc, fg_color="transparent")
+        nf = self.noise_row = ctk.CTkFrame(sc, fg_color="transparent", corner_radius=10)
         nf.grid(row=3, column=0, sticky="ew", padx=16, pady=(10, 14))
         ncfg = {**noise.DEFAULT_NOISE, **(src.get("noise") or {})}
         self.noise_type_var = tk.StringVar(value=noise.type_label(ncfg["type"]))
@@ -139,7 +140,7 @@ class Editor(ctk.CTkToplevel):
         self._update_noise_file()
 
         # -- playback parameters
-        pc = th.card(self)
+        pc = self.playback_card = th.card(self)
         pc.grid(row=3, column=0, sticky="ew", padx=16, pady=8)
         th.label(pc, t("editor.playback"), "title").pack(side="left", padx=(16, 20), pady=14)
         self.speed_var = tk.StringVar(value=str(src.get("speed", 1.0)))
@@ -153,12 +154,14 @@ class Editor(ctk.CTkToplevel):
         # -- footer
         ft = ctk.CTkFrame(self, fg_color="transparent")
         ft.grid(row=4, column=0, sticky="ew", padx=16, pady=(8, 16))
-        th.button(ft, t("editor.save"), self._save, "primary", "md").pack(side="right")
+        self.save_btn = th.button(ft, t("editor.save"), self._save, "primary", "md")
+        self.save_btn.pack(side="right")
         th.button(ft, t("editor.cancel"), self.destroy, "secondary", "md").pack(side="right", padx=10)
 
         self._refresh_speakers()
         self.after(200, self.text.focus_set)
-        _grab_when_visible(self)
+        if modal:  # the guided tour opens it non-modal so its own card stays clickable
+            _grab_when_visible(self)
 
     # -- transcript input
     def _load_file(self):
@@ -322,8 +325,47 @@ class App:
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         root.after(100, self._poll)
         threading.Thread(target=self._preload_model, daemon=True).start()
+        self.tour: tutorial.Tour | None = None
+        root.after(700, self._maybe_onboard)
         if FROZEN and time.time() - self.store.settings.get("last_update_check", 0) > UPDATE_CHECK_INTERVAL:
             root.after(3000, lambda: self.check_updates(manual=False))
+
+    # ------------------------------------------------------------------ first run: sample + tour
+    def _maybe_onboard(self):
+        if self.store.settings.get("onboarded"):
+            return
+        if any(i["id"] != tutorial.SAMPLE_ID for i in self.store.items):
+            # updating from an older version: don't interrupt, the tour is in the ⋯ menu
+            self._mark_onboarded()
+            return
+        self.start_tour()
+
+    def _mark_onboarded(self):
+        self.store.settings["onboarded"] = True
+        self.store.save_settings()
+
+    def start_tour(self):
+        if self.tour is not None:
+            return
+        if self.playback is None and self.generating_id is None:
+            sample = self.store.get(tutorial.SAMPLE_ID)
+            # Re-add the sample if it was deleted — unless that would push out one of the user's transcripts.
+            if sample is None and len(self.store.items) < MAX_ITEMS:
+                self.store.save_item(tutorial.sample_item())
+                sample = self.store.get(tutorial.SAMPLE_ID)
+            if sample is not None:
+                self.refresh_list(select=sample["id"])
+                # The sample ships as text only; its audio is made here, after installation.
+                if engine.needs_generation(sample, self.store.item_dir(sample["id"])):
+                    self.start_generation(sample["id"])
+        self.tour = tutorial.Tour(
+            self, on_close=self._tour_closed,
+            open_editor=lambda: Editor(self, self.store.get(tutorial.SAMPLE_ID) or self.current_item(), modal=False))
+        self.tour.start()
+
+    def _tour_closed(self):
+        self.tour = None
+        self._mark_onboarded()
 
     # ------------------------------------------------------------------ layout
     def _build(self):
@@ -358,11 +400,14 @@ class App:
         th.label(names, t("app.subtitle"), "hint").pack(anchor="w")
         th.chip(head, f"v{__version__}", "neutral").pack(side="left", padx=12)
 
-        self.more_btn = th.button(head, "", self._show_more_menu, "icon", "md", icon="more")
-        self.more_btn.pack(side="right", padx=(6, 18))
-        th.button(head, "", self.check_updates, "icon", "md", icon="refresh").pack(side="right", padx=6)
-        langs = ctk.CTkFrame(head, fg_color=th.TINT, corner_radius=12, border_width=1, border_color=th.FIELD_BORDER)
-        langs.pack(side="right", padx=10)
+        self.header_actions = ctk.CTkFrame(head, fg_color="transparent", corner_radius=14)
+        self.header_actions.pack(side="right", padx=(0, 12), pady=6)
+        self.more_btn = th.button(self.header_actions, "", self._show_more_menu, "icon", "md", icon="more")
+        self.more_btn.pack(side="right", padx=(6, 6), pady=4)
+        th.button(self.header_actions, "", self.check_updates, "icon", "md", icon="refresh").pack(side="right", padx=6)
+        langs = ctk.CTkFrame(self.header_actions, fg_color=th.TINT, corner_radius=12, border_width=1,
+                             border_color=th.FIELD_BORDER)
+        langs.pack(side="right", padx=(6, 6))
         for code in ("en", "tr"):
             active = code == get_language()
             b = th.button(langs, code.upper(), lambda c=code: self.change_language(c), "ghost", "sm", width=44)
@@ -376,6 +421,7 @@ class App:
         self.more_menu.add_command(label=t("menu.open_data"),
                                    command=lambda: os.startfile(DATA_DIR) if DATA_DIR.exists() else None)
         self.more_menu.add_command(label=t("menu.github"), command=lambda: webbrowser.open(updater.RELEASES_PAGE))
+        self.more_menu.add_command(label=t("menu.tutorial"), command=self.start_tour)
         self.more_menu.add_separator()
         self.more_menu.add_command(label=t("menu.about"), command=lambda: messagebox.showinfo(
             t("menu.about"), t("about.text", app=APP_NAME, ver=__version__, data=USER_DIR)))
@@ -385,7 +431,7 @@ class App:
         self.more_menu.tk_popup(b.winfo_rootx(), b.winfo_rooty() + b.winfo_height() + 4)
 
     def _build_sidebar(self, body):
-        side = th.card(body, width=320)
+        side = self.sidebar_card = th.card(body, width=320)
         side.grid(row=0, column=0, rowspan=3, sticky="nsw", padx=(0, 14))
         side.grid_propagate(False)
         side.grid_columnconfigure(0, weight=1)
@@ -424,10 +470,11 @@ class App:
         self.info_lbl.grid(row=1, column=1, sticky="w")
         self.ready_chip = th.chip(head, "", "neutral")
         self.ready_chip.grid(row=0, column=2, rowspan=2, sticky="e")
-        self.route_frame = ctk.CTkFrame(det, fg_color="transparent")
+        self.route_frame = ctk.CTkFrame(det, fg_color="transparent", corner_radius=10)
         self.route_frame.grid(row=1, column=0, sticky="ew", padx=18, pady=(6, 8))
         self.route_boxes: list[ctk.CTkComboBox] = []
-        tv = ctk.CTkFrame(det, fg_color=th.WHITE, corner_radius=10, border_width=1, border_color=th.HAIRLINE)
+        tv = self.tree_frame = ctk.CTkFrame(det, fg_color=th.WHITE, corner_radius=10, border_width=1,
+                                            border_color=th.HAIRLINE)
         tv.grid(row=2, column=0, sticky="nsew", padx=18)
         tv.grid_columnconfigure(0, weight=1)
         tv.grid_rowconfigure(0, weight=1)
@@ -449,7 +496,7 @@ class App:
         th.label(det, t("main.tip"), "hint").grid(row=3, column=0, sticky="w", padx=18, pady=(8, 14))
 
     def _build_devices(self, body):
-        dev = th.card(body)
+        dev = self.devices_card = th.card(body)
         dev.grid(row=1, column=1, sticky="ew", pady=(14, 0))
         dev.grid_columnconfigure(1, weight=1)
         hd = ctk.CTkFrame(dev, fg_color="transparent")
@@ -479,7 +526,7 @@ class App:
         self.dev_pad.grid(row=5, column=0)
 
     def _build_transport(self, body):
-        bar = th.card(body)
+        bar = self.transport_card = th.card(body)
         bar.grid(row=2, column=1, sticky="ew", pady=(14, 0))
         self.btn_play = th.button(bar, t("main.play"), self.play, "primary", "lg", width=130)
         self.btn_pause = th.button(bar, t("main.pause"), self.toggle_pause, "secondary", "lg", width=130)
@@ -1017,6 +1064,9 @@ class App:
             self.playback.join(timeout=1)
         if self.generating_id:
             self.cancel_gen.set()
+        if self.tour is not None:
+            self.tour.on_close = None  # closing the app mid-tour doesn't count as having seen it
+            self.tour.finish()
         self.preview_mixer.close()
         self.root.destroy()
 

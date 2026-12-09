@@ -234,6 +234,116 @@ STRINGS: dict[str, tuple[str, str]] = {
                               "Model indirilemedi:\n{err}\n\nİnternet bağlantınızı kontrol edip uygulamayı tekrar açın."),
     "model.missing": ("Model files not found: {path}", "Model dosyaları bulunamadı: {path}"),
 
+    # --- sample + tutorial
+    "sample.title": ("Sample – doctor visit", "Örnek – doktor muayenesi"),
+    "menu.tutorial": ("Show tutorial", "Uygulama turunu göster"),
+    "tour.step": ("Step {n} of {total}", "Adım {n} / {total}"),
+    "tour.next": ("Next", "İleri"),
+    "tour.back": ("Back", "Geri"),
+    "tour.skip": ("Skip tour", "Turu atla"),
+    "tour.finish": ("Finish", "Bitir"),
+    "tour.welcome.title": ("Welcome to Transcript Simulator", "Transcript Simulator'a hoş geldiniz"),
+    "tour.welcome.body": ("This app reads a transcript aloud as if someone were speaking into your microphone — "
+                          "and, if you like, plays the other party through your speakers — so you can test "
+                          "dictation, scribe and telehealth apps with repeatable audio.\n\n"
+                          "We added a sample conversation for you. This 1-minute tour uses it to show how everything works.",
+                          "Bu uygulama bir transcript'i, sanki biri mikrofonunuza konuşuyormuş gibi sesli okur. "
+                          "İsterseniz karşı tarafı da hoparlörden konuşturur. Böylece dikte, scribe ve telehealth "
+                          "uygulamalarını tekrarlanabilir sesle test edebilirsiniz.\n\n"
+                          "Sizin için örnek bir konuşma ekledik. Bu 1 dakikalık tur, her şeyin nasıl çalıştığını bu örnek üzerinden gösteriyor."),
+    "tour.history.title": ("Your transcripts", "Transcript'leriniz"),
+    "tour.history.body": ("Your last 50 transcripts are kept here together with their audio. The sample "
+                          "“{sample}” is already selected.\n\nClick a card to open it, double-click to edit it.",
+                          "Son 50 transcript'iniz sesleriyle birlikte burada saklanır. “{sample}” örneği şu an seçili.\n\n"
+                          "Açmak için karta tıklayın, düzenlemek için çift tıklayın."),
+    "tour.lines.title": ("Every line, who says it, and where it plays", "Her satır, kimin söylediği ve nereden çalacağı"),
+    "tour.lines.body": ("The transcript is split into lines. Lines that start with a name, like “Doctor:” or “Patient:”, "
+                        "become speakers. While playing, the current line is highlighted.\n\n"
+                        "Tip: double-click a line to start playback from there.",
+                        "Transcript satırlara bölünür. “Doctor:” veya “Patient:” gibi bir adla başlayan satırlar "
+                        "konuşmacı olur. Oynatırken o an okunan satır vurgulanır.\n\n"
+                        "İpucu: Bir satıra çift tıklarsanız oynatma oradan başlar."),
+    "tour.channels.title": ("Two channels: microphone and speaker", "İki kanal: mikrofon ve hoparlör"),
+    "tour.channels.body": ("The Doctor is on the 🎤 Microphone channel: their voice goes into the virtual microphone, "
+                           "exactly as if you were talking.\n\nThe Patient is on the 🔊 Speaker channel: they come out of "
+                           "your speakers like the other party in a call.\n\nChange a speaker's channel here at any time.",
+                           "Doctor 🎤 Mikrofon kanalında: sesi sanal mikrofona gider, tıpkı siz konuşuyormuşsunuz gibi.\n\n"
+                           "Patient 🔊 Hoparlör kanalında: bir görüşmedeki karşı taraf gibi hoparlörünüzden gelir.\n\n"
+                           "Bir konuşmacının kanalını buradan istediğiniz zaman değiştirebilirsiniz."),
+    "tour.devices.title": ("Where the audio goes", "Ses nereye gidiyor"),
+    "tour.devices.body": ("The Microphone channel plays into “Virtual Microphone”. In the app you are testing, choose "
+                          "“CABLE Output” as the microphone.\n\nThe Speaker channel uses your speakers or headset. "
+                          "Monitor is optional: it lets you listen to the whole conversation yourself.",
+                          "Mikrofon kanalı “Virtual Microphone”a çalar. Test ettiğiniz uygulamada mikrofon olarak "
+                          "“CABLE Output”u seçin.\n\nHoparlör kanalı hoparlörünüzü ya da kulaklığınızı kullanır. "
+                          "Dinleme opsiyoneldir: tüm konuşmayı sizin de duymanızı sağlar."),
+    "tour.play.title": ("Play it", "Oynatın"),
+    "tour.play.body": ("Press Play. During the short countdown, start recording in the app you are testing. "
+                       "You can pause or stop at any time.\n\nThe sample's audio is being prepared in the background "
+                       "and will be ready in a few seconds.",
+                       "Oynat'a basın. Kısa geri sayım sırasında test ettiğiniz uygulamada kaydı başlatın. "
+                       "İstediğiniz an duraklatabilir ya da durdurabilirsiniz.\n\nÖrneğin sesi arka planda hazırlanıyor, "
+                       "birkaç saniye içinde hazır olacak."),
+    "tour.new.title": ("Add your own transcripts", "Kendi transcript'lerinizi ekleyin"),
+    "tour.new.body": ("Click ＋ New to add a transcript of your own, or ✎ Edit to change the selected one. "
+                      "Both open the transcript editor.\n\nClick Next and we'll open the editor on the sample to "
+                      "show you around. Nothing will be changed.",
+                      "Kendi transcript'inizi eklemek için ＋ Yeni'ye, seçili olanı değiştirmek için ✎ Düzenle'ye "
+                      "basın. İkisi de transcript editörünü açar.\n\nİleri'ye basın, editörü örnek üzerinde açıp "
+                      "tanıtalım. Hiçbir şey değiştirilmeyecek."),
+    "tour.editor_title.title": ("The transcript editor", "Transcript editörü"),
+    "tour.editor_title.body": ("Give the transcript a title so you can find it in the list later. "
+                               "“Load from file…” reads a .txt, .vtt or .srt file instead of pasting.",
+                               "Listede kolayca bulabilmek için transcript'e bir başlık verin. "
+                               "“Dosyadan yükle…” yapıştırmak yerine .txt, .vtt veya .srt dosyası okur."),
+    "tour.editor_text.title": ("Write or paste the transcript", "Transcript'i yazın ya da yapıştırın"),
+    "tour.editor_text.body": ("Start each line with the speaker's name and a colon, e.g. “Doctor: …” and “Patient: …”. "
+                              "Lines without a name belong to the previous speaker; without any names everything is "
+                              "read into the microphone.\n\nTimestamps like [00:12] and notes like [inaudible] are skipped. "
+                              "Put [pause 3] on its own line for 3 seconds of silence.",
+                              "Her satırı konuşmacının adı ve iki nokta ile başlatın, örn. “Doctor: …” ve “Patient: …”. "
+                              "Adsız satırlar önceki konuşmacıya aittir; hiç ad yoksa her şey mikrofondan okunur.\n\n"
+                              "[00:12] gibi zaman damgaları ve [inaudible] gibi notlar atlanır. 3 saniyelik sessizlik "
+                              "için ayrı bir satıra [pause 3] yazın."),
+    "tour.editor_speakers.title": ("Voice, channel and noise per speaker", "Konuşmacı başına ses, kanal ve gürültü"),
+    "tour.editor_speakers.body": ("Speakers are detected from the text as you type. For each one choose a voice "
+                                  "(★ = most natural), the channel it plays on (🎤 microphone or 🔊 speaker) and "
+                                  "whether background noise plays under it. ▶ Listen previews the voice.",
+                                  "Konuşmacılar siz yazdıkça metinden algılanır. Her biri için bir ses (★ = en doğal), "
+                                  "çalacağı kanal (🎤 mikrofon ya da 🔊 hoparlör) ve altında arka plan gürültüsü olup "
+                                  "olmayacağını seçin. ▶ Dinle sesi önizler."),
+    "tour.editor_noise.title": ("Background noise", "Arka plan gürültüsü"),
+    "tour.editor_noise.body": ("For the speakers with “Background noise” ticked, choose what plays under them: crowd "
+                               "chatter, fan / air conditioning, pink or white noise, or your own recording. The level "
+                               "is relative to the voice, from Light (20 dB) to Very heavy (0 dB).\n\n"
+                               "▶ Listen together with a voice preview lets you hear both at once.",
+                               "“Arka plan gürültüsü” işaretli konuşmacıların altında ne çalacağını seçin: kalabalık "
+                               "uğultusu, fan / klima, pembe ya da beyaz gürültü veya kendi kaydınız. Seviye sese "
+                               "göredir: Hafif (20 dB) ile Çok yoğun (0 dB) arası.\n\n"
+                               "▶ Dinle'yi bir ses önizlemesiyle birlikte kullanırsanız ikisini aynı anda duyarsınız."),
+    "tour.editor_playback.title": ("Pace of the conversation", "Konuşmanın temposu"),
+    "tour.editor_playback.body": ("Speech rate speeds every voice up or down (1.0 = normal). The two pauses set the "
+                                  "silence between lines of the same speaker and when the speaker changes.",
+                                  "Konuşma hızı tüm sesleri hızlandırır ya da yavaşlatır (1.0 = normal). İki bekleme "
+                                  "süresi, aynı konuşmacının satırları arasındaki ve konuşmacı değiştiğindeki sessizliği belirler."),
+    "tour.editor_save.title": ("Save and generate", "Kaydet ve oluştur"),
+    "tour.editor_save.body": ("Saving creates the audio on your computer. When you edit a transcript later, only the "
+                              "lines you changed are generated again; channels, noise and pauses need no regeneration "
+                              "at all.\n\nClick Next to close the editor without changes.",
+                              "Kaydettiğinizde ses bilgisayarınızda oluşturulur. Transcript'i sonradan düzenlediğinizde "
+                              "sadece değiştirdiğiniz satırlar yeniden üretilir; kanal, gürültü ve bekleme ayarları hiç "
+                              "yeniden üretim gerektirmez.\n\nEditörü değişiklik yapmadan kapatmak için İleri'ye basın."),
+    "tour.header.title": ("Language, updates and more", "Dil, güncellemeler ve fazlası"),
+    "tour.header.body": ("Switch between English and Turkish, check for updates with ⟳, and open the ⋯ menu to "
+                         "install VB-Cable, open your data folder or replay this tour.",
+                         "İngilizce ile Türkçe arasında geçiş yapın, ⟳ ile güncellemeleri denetleyin. ⋯ menüsünden "
+                         "VB-Cable'ı kurabilir, kayıt klasörünü açabilir ya da bu turu tekrar izleyebilirsiniz."),
+    "tour.done.title": ("You're all set", "Hazırsınız"),
+    "tour.done.body": ("That's it. Select your test app's microphone, press Play on the sample and watch it transcribe.\n\n"
+                       "You can replay this tour from the ⋯ menu at any time.",
+                       "Hepsi bu kadar. Test uygulamanızın mikrofonunu seçin, örnekte Oynat'a basın ve "
+                       "transcript'in oluşmasını izleyin.\n\nBu turu ⋯ menüsünden istediğiniz zaman tekrar izleyebilirsiniz."),
+
     # --- voices
     "voice.af": ("US female", "US kadın"),
     "voice.am": ("US male", "US erkek"),

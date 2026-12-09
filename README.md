@@ -18,6 +18,9 @@ dictation, ambient-scribe and telehealth apps (web or desktop) with repeatable a
    Kurulum, uygulamanın sesi gönderdiği kablo cihazını ("CABLE Input") **Virtual Microphone** olarak
    yeniden adlandırır. Cihaza daha önce kendiniz bir ad verdiyseniz o ad korunur.
 3. İlk açılışta ses modeli bir kez indirilir (~340 MB).
+4. Ardından örnek bir doktor-hasta konuşması eklenir ve **uygulama turu** başlar. Tur, ana pencereyi ve transcript
+   editörünü bu örnek üzerinden adım adım anlatır. Örneğin sesi tur sırasında bilgisayarınızda üretilir; kurulum
+   dosyasında ses yoktur. Tura sonradan **⋯ → Show tutorial** ile tekrar ulaşabilirsiniz.
 
 Güncellemeler: **Yardım → Güncellemeleri denetle**. Uygulama açılışta da günde iki kez kendisi kontrol eder.
 Yeni sürüm indirilir, sessizce kurulur ve uygulama yeniden açılır. Kayıtlarınız korunur.

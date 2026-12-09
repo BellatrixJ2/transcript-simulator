@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+build/
+dist/
+# local runtime data (lives in %LOCALAPPDATA%\TranscriptSimulator, but just in case)
+data/
+models/
+*.wav
+*.part

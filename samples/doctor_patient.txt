@@ -1,0 +1,14 @@
+Doctor: Good morning. What brings you in today?
+Patient: Hi doctor. I've had a sharp pain in my lower back for about three days now.
+It gets worse when I bend over or sit for a long time.
+Doctor: I see. Did anything happen before the pain started? Did you lift something heavy, or have a fall?
+Patient: I helped my brother move some furniture over the weekend. I think that's when it started.
+Doctor: Does the pain go down into your legs at all? Any numbness or tingling?
+Patient: No, it stays in my lower back. No numbness.
+Doctor: Have you taken anything for it?
+Patient: Just ibuprofen, four hundred milligrams, twice a day. It helps a little.
+[pause 2]
+Doctor: Okay. On a scale of zero to ten, how bad is the pain right now?
+Patient: Probably a six. It was an eight yesterday.
+Doctor: Alright. I'd like to examine your back, and then we'll talk about a plan with some stretching and a short course of physical therapy.
+Patient: That sounds good. Thank you.

@@ -1,0 +1,932 @@
+"""Transcript Simulator — plays a transcript as if it were spoken into your microphone
+(through a virtual audio cable) and, optionally, the other party through your speakers."""
+from __future__ import annotations
+
+import ctypes
+import os
+import queue
+import subprocess
+import sys
+import threading
+import time
+import tkinter as tk
+import uuid
+import webbrowser
+from datetime import datetime
+from tkinter import filedialog, messagebox, ttk
+from tkinter import font as tkfont
+
+import engine
+import models
+import player
+import updater
+from paths import DATA_DIR, FROZEN, USER_DIR, VBCABLE_SCRIPT
+from storage import MAX_ITEMS, Store
+from version import __version__
+
+APP_NAME = "Transcript Simulator"
+UPDATE_CHECK_INTERVAL = 12 * 3600  # automatic check at most twice a day
+
+ROUTES = {"mic": "🎤 Mikrofon", "speaker": "🔊 Hoparlör"}
+ROUTE_BY_LABEL = {v: k for k, v in ROUTES.items()}
+NO_DEVICE = "(Kapalı)"
+HINT = ("Tek kişi: düz metin yapıştırın, hepsi mikrofondan okunur.\n"
+        "Karşılıklı konuşma: her satırı konuşmacıyla başlatın, örn. \"Doctor: ...\" / \"Patient: ...\". "
+        "Etiketsiz satırlar önceki konuşmacıya aittir. Zaman damgaları ([00:12]) ve [inaudible] gibi notlar atlanır. "
+        "Araya sessizlik için ayrı satıra [pause 3] yazın.")
+
+
+def fmt_time(seconds: float) -> str:
+    s = int(round(seconds))
+    return f"{s // 60}:{s % 60:02d}"
+
+
+def _float(var: tk.Variable, default: float, lo: float, hi: float) -> float:
+    try:
+        return min(max(float(var.get()), lo), hi)
+    except (tk.TclError, ValueError):
+        return default
+
+
+# =========================================================================== editor
+
+class Editor(tk.Toplevel):
+    def __init__(self, app: "App", item: dict | None):
+        super().__init__(app.root)
+        self.app, self.item = app, item
+        self.title("Transcript düzenle" if item else "Yeni transcript")
+        self.geometry("900x760")
+        self.minsize(700, 560)
+        self.transient(app.root)
+        self.speakers: dict[str, dict] = {k: dict(v) for k, v in (item or {}).get("speakers", {}).items()}
+        self.rows: dict[str, tuple[tk.StringVar, tk.StringVar]] = {}
+        self._debounce = None
+
+        frm = ttk.Frame(self, padding=14)
+        frm.pack(fill="both", expand=True)
+
+        top = ttk.Frame(frm)
+        top.pack(fill="x")
+        ttk.Label(top, text="Başlık").pack(side="left")
+        self.title_var = tk.StringVar(value=(item or {}).get("title", ""))
+        ttk.Entry(top, textvariable=self.title_var).pack(side="left", fill="x", expand=True, padx=8)
+        ttk.Button(top, text="Dosyadan yükle…", command=self._load_file).pack(side="right")
+
+        ttk.Label(frm, text=HINT, foreground="#555", wraplength=860, justify="left").pack(fill="x", pady=(10, 6))
+
+        txt = ttk.Frame(frm)
+        txt.pack(fill="both", expand=True)
+        self.text = tk.Text(txt, wrap="word", undo=True, height=14, font=("Consolas", 10), padx=6, pady=6)
+        sb = ttk.Scrollbar(txt, command=self.text.yview)
+        self.text.configure(yscrollcommand=sb.set)
+        self.text.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        if item:
+            self.text.insert("1.0", item["transcript"])
+        self.text.edit_modified(False)
+        self.text.bind("<<Modified>>", self._on_modified)
+
+        self.spk_frame = ttk.LabelFrame(frm, text="Konuşmacılar (transcript'ten otomatik algılanır)", padding=8)
+        self.spk_frame.pack(fill="x", pady=(10, 0))
+
+        prm = ttk.Frame(frm)
+        prm.pack(fill="x", pady=(10, 0))
+        src = item or {}
+        self.speed_var = tk.DoubleVar(value=src.get("speed", 1.0))
+        self.line_gap_var = tk.DoubleVar(value=src.get("line_gap", 0.35))
+        self.turn_gap_var = tk.DoubleVar(value=src.get("turn_gap", 0.8))
+        for label, var, lo, hi, step in (("Konuşma hızı", self.speed_var, 0.5, 2.0, 0.05),
+                                         ("Satır arası (sn)", self.line_gap_var, 0.0, 10.0, 0.05),
+                                         ("Konuşmacı değişiminde (sn)", self.turn_gap_var, 0.0, 10.0, 0.1)):
+            ttk.Label(prm, text=label).pack(side="left")
+            ttk.Spinbox(prm, from_=lo, to=hi, increment=step, textvariable=var, width=6).pack(side="left", padx=(4, 18))
+
+        btn = ttk.Frame(frm)
+        btn.pack(fill="x", pady=(14, 0))
+        ttk.Button(btn, text="Kaydet ve ses oluştur", style="Accent.TButton", command=self._save).pack(side="right")
+        ttk.Button(btn, text="İptal", command=self.destroy).pack(side="right", padx=8)
+
+        self._refresh_speakers()
+        self.text.focus_set()
+        self.grab_set()
+
+    # -- transcript input
+    def _load_file(self):
+        path = filedialog.askopenfilename(parent=self, title="Transcript seç",
+                                          filetypes=[("Metin", "*.txt *.md *.vtt *.srt"), ("Tümü", "*.*")])
+        if not path:
+            return
+        with open(path, encoding="utf-8", errors="replace") as f:
+            content = f.read()
+        self.text.delete("1.0", "end")
+        self.text.insert("1.0", content)
+        if not self.title_var.get().strip():
+            self.title_var.set(path.replace("\\", "/").rsplit("/", 1)[-1].rsplit(".", 1)[0])
+
+    def _on_modified(self, _event=None):
+        if not self.text.edit_modified():
+            return
+        self.text.edit_modified(False)
+        if self._debounce:
+            self.after_cancel(self._debounce)
+        self._debounce = self.after(500, self._refresh_speakers)
+
+    # -- speakers table
+    def _collect(self):
+        for name, (voice_var, route_var) in self.rows.items():
+            self.speakers[name] = {"voice": self.app.voice_by_label.get(voice_var.get(), engine.DEFAULT_VOICES[0]),
+                                   "route": ROUTE_BY_LABEL.get(route_var.get(), "mic")}
+
+    def _refresh_speakers(self):
+        self._debounce = None
+        self._collect()
+        names = engine.speakers_in(engine.parse_transcript(self.text.get("1.0", "end-1c")))
+        for name in names:
+            if name not in self.speakers:
+                taken = {cfg["voice"] for n, cfg in self.speakers.items() if n in names}
+                voice = next((v for v in engine.DEFAULT_VOICES if v not in taken), engine.DEFAULT_VOICES[0])
+                has_mic = any(self.speakers.get(n, {}).get("route") == "mic" for n in names)
+                self.speakers[name] = {"voice": voice, "route": "speaker" if has_mic else "mic"}
+
+        for w in self.spk_frame.winfo_children():
+            w.destroy()
+        self.rows = {}
+        if not names:
+            ttk.Label(self.spk_frame, text="Henüz metin yok.", foreground="#777").grid(row=0, column=0, sticky="w")
+            return
+        for c, h in enumerate(("Konuşmacı", "Ses", "Kanal", "")):
+            ttk.Label(self.spk_frame, text=h, foreground="#555").grid(row=0, column=c, sticky="w", padx=4)
+        for r, name in enumerate(names, 1):
+            cfg = self.speakers[name]
+            voice_var = tk.StringVar(value=engine.voice_label(cfg["voice"]))
+            route_var = tk.StringVar(value=ROUTES[cfg["route"]])
+            ttk.Label(self.spk_frame, text=name, font=("Segoe UI", 10, "bold")).grid(row=r, column=0, sticky="w", padx=4, pady=2)
+            ttk.Combobox(self.spk_frame, textvariable=voice_var, values=self.app.voice_labels,
+                         state="readonly", width=24).grid(row=r, column=1, padx=4, pady=2)
+            ttk.Combobox(self.spk_frame, textvariable=route_var, values=list(ROUTES.values()),
+                         state="readonly", width=14).grid(row=r, column=2, padx=4, pady=2)
+            ttk.Button(self.spk_frame, text="▶ Dinle", width=8,
+                       command=lambda v=voice_var: self.app.preview_voice(self.app.voice_by_label.get(v.get()))
+                       ).grid(row=r, column=3, padx=4, pady=2)
+            self.rows[name] = (voice_var, route_var)
+        if len(names) > 1 and not any(ROUTE_BY_LABEL[rv.get()] == "speaker" for _, rv in self.rows.values()):
+            ttk.Label(self.spk_frame, foreground="#a15c00",
+                      text="Not: Karşı tarafı simüle etmek için bir konuşmacıyı 🔊 Hoparlör kanalına alın."
+                      ).grid(row=len(names) + 1, column=0, columnspan=4, sticky="w", padx=4, pady=(4, 0))
+
+    # -- save
+    def _save(self):
+        transcript = self.text.get("1.0", "end-1c").strip()
+        segments = engine.parse_transcript(transcript)
+        if not any("text" in s for s in segments):
+            messagebox.showwarning("Boş transcript", "Okunacak bir metin yok.", parent=self)
+            return
+        self._collect()
+        names = engine.speakers_in(segments)
+        title = self.title_var.get().strip()
+        if not title:
+            first = next(s["text"] for s in segments if "text" in s)
+            title = first[:40] + ("…" if len(first) > 40 else "")
+        item = dict(self.item or {})
+        item.update({
+            "id": item.get("id") or uuid.uuid4().hex[:12],
+            "created": item.get("created") or time.time(),
+            "title": title,
+            "transcript": transcript,
+            "speakers": {n: self.speakers[n] for n in names},
+            "speed": round(_float(self.speed_var, 1.0, 0.5, 2.0), 2),
+            "line_gap": round(_float(self.line_gap_var, 0.35, 0.0, 10.0), 2),
+            "turn_gap": round(_float(self.turn_gap_var, 0.8, 0.0, 10.0), 2),
+        })
+        self.destroy()
+        self.app.on_editor_saved(item)
+
+
+# =========================================================================== main app
+
+class App:
+    def __init__(self, root: tk.Tk):
+        self.root = root
+        self.store = Store()
+        self.engine = engine.Engine()
+        self.events: queue.Queue = queue.Queue()
+        self.playback: player.Playback | None = None
+        self.generating_id: str | None = None
+        self.play_after_generation = False
+        self.selected_id: str | None = None
+        self.voice_names = engine.voice_names()
+        self.voice_labels = [engine.voice_label(v) for v in self.voice_names]
+        self.voice_by_label = dict(zip(self.voice_labels, self.voice_names))
+        self.devices: list[tuple[int, str]] = []
+
+        root.title(f"{APP_NAME} {__version__}")
+        root.geometry("1100x720")
+        root.minsize(900, 600)
+        self._build_menu()
+        self._build()
+        self.refresh_devices(rescan=False)
+        self.refresh_list(select=self.store.items[0]["id"] if self.store.items else None)
+        root.protocol("WM_DELETE_WINDOW", self.on_close)
+        root.after(100, self._poll)
+        threading.Thread(target=self._preload_model, daemon=True).start()
+        if FROZEN and time.time() - self.store.settings.get("last_update_check", 0) > UPDATE_CHECK_INTERVAL:
+            root.after(3000, lambda: self.check_updates(manual=False))
+
+    # ------------------------------------------------------------------ menu / update
+    def _build_menu(self):
+        bar = tk.Menu(self.root)
+        helpm = tk.Menu(bar, tearoff=False)
+        helpm.add_command(label="Güncellemeleri denetle…", command=self.check_updates)
+        helpm.add_command(label="VB-Audio Virtual Cable'ı kur…", command=self.install_vbcable)
+        helpm.add_separator()
+        helpm.add_command(label="Kayıt klasörünü aç", command=lambda: os.startfile(DATA_DIR) if DATA_DIR.exists() else None)
+        helpm.add_command(label="GitHub sayfası", command=lambda: webbrowser.open(updater.RELEASES_PAGE))
+        helpm.add_separator()
+        helpm.add_command(label="Hakkında", command=lambda: messagebox.showinfo(
+            "Hakkında", f"{APP_NAME} {__version__}\n\nVeriler: {USER_DIR}\nTTS: Kokoro-82M (çevrimdışı)"))
+        bar.add_cascade(label="Yardım", menu=helpm)
+        self.root.config(menu=bar)
+
+    def check_updates(self, manual: bool = True):
+        if manual:
+            self.status_var.set("Güncellemeler denetleniyor…")
+
+        def work():
+            try:
+                self.events.put(("update_info", (updater.check_latest(), manual)))
+            except Exception as e:
+                self.events.put(("update_error", (str(e), manual)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_update_info(self, info: dict | None, manual: bool):
+        self.store.settings["last_update_check"] = time.time()
+        self.store.save_settings()
+        if info is None:
+            if manual:
+                self.status_var.set("Hazır.")
+                messagebox.showinfo("Güncel", f"En son sürümü kullanıyorsunuz ({__version__}).")
+            return
+        notes = info["notes"][:1200] + ("…" if len(info["notes"]) > 1200 else "")
+        if not messagebox.askyesno(
+                "Güncelleme mevcut",
+                f"Yeni sürüm: {info['version']}   (kurulu: {__version__})\n\n{notes}\n\n"
+                "Şimdi indirip kurulsun mu? Uygulama kapanıp yeniden açılır; kayıtlarınız korunur."):
+            if manual:
+                self.status_var.set("Hazır.")
+            return
+        if not FROZEN:
+            webbrowser.open(info["page"])  # running from source: nothing to install
+            return
+        if self.playback or self.generating_id:
+            self.stop()
+        UpdateDialog(self, info)
+
+    # ------------------------------------------------------------------ VB-Cable
+    def install_vbcable(self):
+        if not VBCABLE_SCRIPT.exists():
+            messagebox.showerror("VB-Cable", f"Kurulum betiği bulunamadı:\n{VBCABLE_SCRIPT}")
+            return
+        if not messagebox.askyesno(
+                "VB-Audio Virtual Cable",
+                "VB-Audio Virtual Cable resmi siteden indirilip kurulacak.\n\n"
+                "Windows yönetici onayı (UAC) isteyecek. Kurulumdan sonra varsayılan ses cihazlarınız "
+                "otomatik olarak eski haline getirilir.\n\nDevam edilsin mi?"):
+            return
+        self.status_var.set("VB-Cable indiriliyor ve kuruluyor…")
+        self.progress.config(mode="indeterminate")
+        self.progress.start(15)
+
+        def work():
+            proc = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(VBCABLE_SCRIPT)],
+                creationflags=subprocess.CREATE_NO_WINDOW)
+            self.events.put(("vbcable_done", proc.returncode))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_vbcable_done(self, code: int):
+        self.progress.stop()
+        self.progress.config(mode="determinate", value=0)
+        self.refresh_devices()
+        if code == 0:
+            self.status_var.set("VB-Cable hazır ✔")
+        elif code == 2:
+            self.status_var.set("VB-Cable kurulmadı (yönetici onayı verilmedi).")
+        else:
+            self.status_var.set("VB-Cable kurulamadı.")
+            messagebox.showerror("VB-Cable", "Kurulum başarısız oldu. Ayrıntılar:\n"
+                                 + os.path.join(os.environ.get("TEMP", ""), "TranscriptSimulator-vbcable.log"))
+
+    # ------------------------------------------------------------------ layout
+    def _build(self):
+        style = ttk.Style()
+        style.configure("Accent.TButton", font=("Segoe UI", 10, "bold"))
+        style.configure("Big.TButton", font=("Segoe UI", 11), padding=(10, 6))
+        style.configure("Treeview", rowheight=26)
+
+        main = ttk.Frame(self.root, padding=12)
+        main.pack(fill="both", expand=True)
+        main.columnconfigure(1, weight=1)
+        main.rowconfigure(0, weight=1)
+
+        # left: history
+        left = ttk.LabelFrame(main, text=f"Son transcriptler (en fazla {MAX_ITEMS})", padding=8)
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
+        self.history = tk.Listbox(left, width=34, activestyle="none", exportselection=False,
+                                  font=("Segoe UI", 10), borderwidth=1, relief="solid", highlightthickness=0)
+        hsb = ttk.Scrollbar(left, command=self.history.yview)
+        self.history.configure(yscrollcommand=hsb.set)
+        hb = ttk.Frame(left)
+        hb.pack(side="bottom", fill="x", pady=(8, 0))
+        hsb.pack(side="right", fill="y")
+        self.history.pack(side="left", fill="both", expand=True)
+        self.history.bind("<<ListboxSelect>>", self._on_history_select)
+        self.history.bind("<Double-Button-1>", lambda _e: self.edit_item())
+        self.btn_new = ttk.Button(hb, text="＋ Yeni", command=self.new_item)
+        self.btn_edit = ttk.Button(hb, text="✎ Düzenle", command=self.edit_item)
+        self.btn_delete = ttk.Button(hb, text="🗑 Sil", command=self.delete_item)
+        for b in (self.btn_new, self.btn_edit, self.btn_delete):
+            b.pack(side="left", expand=True, fill="x", padx=2)
+
+        # right: details
+        right = ttk.LabelFrame(main, text="Detay", padding=8)
+        right.grid(row=0, column=1, sticky="nsew")
+        right.rowconfigure(2, weight=1)
+        right.columnconfigure(0, weight=1)
+        head = ttk.Frame(right)
+        head.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        self.title_lbl = ttk.Label(head, text="", font=("Segoe UI", 12, "bold"))
+        self.title_lbl.pack(side="left")
+        self.info_lbl = ttk.Label(head, text="", foreground="#555")
+        self.info_lbl.pack(side="right")
+        self.route_frame = ttk.Frame(right)
+        self.route_frame.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+        self.route_boxes: list[ttk.Combobox] = []
+        tv = ttk.Frame(right)
+        tv.grid(row=2, column=0, sticky="nsew")
+        self.tree = ttk.Treeview(tv, columns=("n", "speaker", "route", "text", "dur"), show="headings", selectmode="browse")
+        for col, text, width, stretch in (("n", "#", 40, False), ("speaker", "Konuşmacı", 120, False),
+                                          ("route", "Kanal", 110, False), ("text", "Metin", 400, True),
+                                          ("dur", "Süre", 60, False)):
+            self.tree.heading(col, text=text, anchor="w")
+            self.tree.column(col, width=width, stretch=stretch, anchor="w")
+        self.tree.tag_configure("current", background="#d8ecff")
+        self.tree.tag_configure("pause", foreground="#888")
+        sb = ttk.Scrollbar(tv, command=self.tree.yview)
+        self.tree.configure(yscrollcommand=sb.set)
+        self.tree.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        self.tree.bind("<Double-Button-1>", self._on_tree_double)
+        self.tree.bind("<Button-1>", self._on_tree_click)
+        ttk.Label(right, text="İpucu: bir satıra çift tıklayınca oynatma o satırdan başlar. "
+                              "Kanal hücresine tıklayınca o konuşmacının kanalı 🎤/🔊 arasında değişir.",
+                  foreground="#777").grid(row=3, column=0, sticky="w", pady=(4, 0))
+
+        # devices
+        dev = ttk.LabelFrame(main, text="Ses cihazları", padding=8)
+        dev.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        dev.columnconfigure(1, weight=1)
+        self.dev_vars = {k: tk.StringVar() for k in ("mic", "speaker", "monitor")}
+        self.dev_boxes = {}
+        rows = (("mic", "🎤 Mikrofon kanalı → sanal kablo (test uygulamasında mikrofon: \"CABLE Output\")"),
+                ("speaker", "🔊 Hoparlör kanalı → karşı taraf (test uygulaması sistem sesini dinlemeli)"),
+                ("monitor", "🎧 Dinleme (opsiyonel; tüm konuşmayı burada siz de duyarsınız)"))
+        for r, (key, label) in enumerate(rows):
+            ttk.Label(dev, text=label).grid(row=r, column=0, sticky="w", padx=(0, 10), pady=2)
+            box = ttk.Combobox(dev, textvariable=self.dev_vars[key], state="readonly")
+            box.grid(row=r, column=1, sticky="ew", pady=2)
+            box.bind("<<ComboboxSelected>>", lambda _e: self._save_device_settings())
+            self.dev_boxes[key] = box
+        ttk.Button(dev, text="⟳ Yenile", command=self.refresh_devices).grid(row=0, column=2, padx=(8, 0))
+        self.cable_warn = ttk.Label(dev, text="", foreground="#b00020")
+        self.cable_warn.grid(row=3, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        self.cable_btn = ttk.Button(dev, text="VB-Cable'ı kur", command=self.install_vbcable)
+        self.cable_btn.grid(row=3, column=2, padx=(8, 0), pady=(4, 0))
+
+        # transport
+        bar = ttk.Frame(main)
+        bar.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        self.btn_play = ttk.Button(bar, text="▶ Oynat", style="Big.TButton", command=self.play)
+        self.btn_pause = ttk.Button(bar, text="⏸ Duraklat", style="Big.TButton", command=self.toggle_pause)
+        self.btn_stop = ttk.Button(bar, text="■ Durdur", style="Big.TButton", command=self.stop)
+        for b in (self.btn_play, self.btn_pause, self.btn_stop):
+            b.pack(side="left", padx=(0, 6))
+        ttk.Label(bar, text="Başlamadan önce bekle (sn):").pack(side="left", padx=(16, 4))
+        self.delay_var = tk.IntVar(value=int(self.store.settings.get("start_delay", 3)))
+        ttk.Spinbox(bar, from_=0, to=60, textvariable=self.delay_var, width=4).pack(side="left")
+        self.progress = ttk.Progressbar(bar, length=180, mode="determinate")
+        self.progress.pack(side="right")
+        self.status_var = tk.StringVar(value="Hazır.")
+        ttk.Label(bar, textvariable=self.status_var, font=("Segoe UI", 10)).pack(side="right", padx=10)
+
+    # ------------------------------------------------------------------ devices
+    def refresh_devices(self, rescan: bool = True):
+        if rescan and self.playback is None:
+            try:
+                player.reinit_devices()
+            except Exception:
+                pass
+        try:
+            self.devices, default = player.output_devices()
+        except Exception as e:
+            self.devices, default = [], None
+            messagebox.showerror("Ses cihazları", f"Ses cihazları okunamadı:\n{e}")
+        names = [n for _, n in self.devices]
+        real = [n for n in names if "vb-audio" not in n.lower()]  # physical outputs only
+        default_name = next((n for i, n in self.devices if i == default), "")
+        if default_name not in real:  # Windows default may itself be the cable
+            default_name = real[0] if real else ""
+        cable = (next((n for n in names if "cable input" in n.lower()), None)
+                 or next((n for n in names if "vb-audio" in n.lower()), None))
+        saved = self.store.settings
+        wanted = {
+            "mic": saved.get("mic_device") or cable or "",
+            "speaker": saved.get("speaker_device") or default_name,
+            "monitor": saved.get("monitor_device") or NO_DEVICE,
+        }
+        fallback = {"mic": cable or "", "speaker": default_name, "monitor": NO_DEVICE}
+        for key, box in self.dev_boxes.items():
+            values = ([NO_DEVICE] if key == "monitor" else []) + names
+            box["values"] = values
+            # The mic channel never falls back to a real speaker: that would play the
+            # "microphone" lines out loud and the test app would hear them as the other party.
+            self.dev_vars[key].set(wanted[key] if wanted[key] in values else fallback[key])
+        self.cable_warn.config(text="" if cable else
+                               "⚠ VB-Audio Virtual Cable bulunamadı. Mikrofon kanalı bu kurulmadan çalışmaz.")
+        if cable:
+            self.cable_btn.grid_remove()
+        else:
+            self.cable_btn.grid()
+
+    def _save_device_settings(self):
+        self.store.settings.update({"mic_device": self.dev_vars["mic"].get(),
+                                    "speaker_device": self.dev_vars["speaker"].get(),
+                                    "monitor_device": self.dev_vars["monitor"].get()})
+        self.store.save_settings()
+
+    def _device_index(self, key: str) -> int | None:
+        name = self.dev_vars[key].get()
+        return next((i for i, n in self.devices if n == name), None)
+
+    # ------------------------------------------------------------------ history / details
+    def refresh_list(self, select: str | None = None):
+        self.history.config(state="normal")
+        self.history.delete(0, "end")
+        for item in self.store.items:
+            when = datetime.fromtimestamp(item["updated"]).strftime("%d.%m %H:%M")
+            mark = "👥" if len(item.get("speakers", {})) > 1 else "🎤"
+            self.history.insert("end", f" {mark}  {item['title']}   ·  {when}")
+        if select is not None:
+            ids = [i["id"] for i in self.store.items]
+            if select in ids:
+                self.history.selection_clear(0, "end")
+                self.history.selection_set(ids.index(select))
+                self.history.see(ids.index(select))
+        self.selected_id = select if self.store.get(select or "") else None
+        self.show_details()
+
+    def _on_history_select(self, _e=None):
+        sel = self.history.curselection()
+        self.selected_id = self.store.items[sel[0]]["id"] if sel else None
+        self.show_details()
+
+    def current_item(self) -> dict | None:
+        return self.store.get(self.selected_id) if self.selected_id else None
+
+    # -- channel (route) changes straight from the detail view; no regeneration needed
+    def set_route(self, speaker: str, route: str):
+        item = self.current_item()
+        if not item or self.playback is not None or speaker not in item["speakers"]:
+            return
+        if item["speakers"][speaker]["route"] != route:
+            item["speakers"][speaker]["route"] = route
+            self.store.save_item(item, bump=False)
+            self.status_var.set(f"{speaker} → {ROUTES[route]}")
+        self.show_details()
+
+    def _on_tree_click(self, event):
+        if self.tree.identify_region(event.x, event.y) != "cell" or self.tree.identify_column(event.x) != "#3":
+            return None
+        row = self.tree.identify_row(event.y)
+        item = self.current_item()
+        if not row or not item or self.playback is not None:
+            return None
+        speaker = self.tree.set(row, "speaker")
+        if speaker in item["speakers"]:
+            cur = item["speakers"][speaker]["route"]
+            self.set_route(speaker, "speaker" if cur == "mic" else "mic")
+            return "break"
+        return None
+
+    def _on_tree_double(self, event):
+        if self.tree.identify_column(event.x) == "#3":
+            return  # channel cell: single click already toggled it
+        self.play(from_selected=True)
+
+    def _build_route_bar(self, item: dict | None):
+        for w in self.route_frame.winfo_children():
+            w.destroy()
+        self.route_boxes = []
+        if not item or not item.get("speakers"):
+            return
+        ttk.Label(self.route_frame, text="Kanallar:", foreground="#555").pack(side="left", padx=(0, 8))
+        for name, cfg in item["speakers"].items():
+            ttk.Label(self.route_frame, text=name, font=("Segoe UI", 10, "bold")).pack(side="left")
+            var = tk.StringVar(value=ROUTES[cfg["route"]])
+            box = ttk.Combobox(self.route_frame, textvariable=var, values=list(ROUTES.values()),
+                               state="readonly", width=12)
+            box.pack(side="left", padx=(4, 16))
+            box.bind("<<ComboboxSelected>>",
+                     lambda _e, n=name, v=var: self.set_route(n, ROUTE_BY_LABEL[v.get()]))
+            self.route_boxes.append(box)
+
+    def show_details(self):
+        self.tree.delete(*self.tree.get_children())
+        item = self.current_item()
+        self._build_route_bar(item)
+        if not item:
+            self.title_lbl.config(text="Transcript seçilmedi")
+            self.info_lbl.config(text="＋ Yeni ile başlayın")
+            self._update_buttons()
+            return
+        ready = not engine.needs_generation(item, self.store.item_dir(item["id"]))
+        segments = item["segments"] if ready else engine.parse_transcript(item["transcript"])
+        lines = sum(1 for s in segments if "text" in s)
+        self.title_lbl.config(text=item["title"])
+        if ready:
+            self.info_lbl.config(text=f"✔ Ses hazır · {lines} satır · {fmt_time(engine.total_duration(item))}",
+                                 foreground="#1b7f3b")
+        else:
+            self.info_lbl.config(text=f"⚠ Ses oluşturulmadı/güncel değil · {lines} satır (Oynat'a basınca oluşturulur)",
+                                 foreground="#a15c00")
+        for i, s in enumerate(segments):
+            if "pause" in s:
+                self.tree.insert("", "end", iid=str(i), values=(i + 1, "", "", f"— {s['pause']:g} sn sessizlik —", ""),
+                                 tags=("pause",))
+            else:
+                route = item["speakers"].get(s["speaker"], {}).get("route", "mic")
+                dur = f"{s['duration']:.1f}s" if ready else ""
+                self.tree.insert("", "end", iid=str(i), values=(i + 1, s["speaker"], ROUTES[route], s["text"], dur))
+        self._update_buttons()
+
+    def _highlight(self, index: int | None):
+        for iid in self.tree.tag_has("current"):
+            tags = [t for t in self.tree.item(iid, "tags") if t != "current"]
+            self.tree.item(iid, tags=tags)
+        if index is not None and self.tree.exists(str(index)):
+            iid = str(index)
+            self.tree.item(iid, tags=list(self.tree.item(iid, "tags")) + ["current"])
+            self.tree.see(iid)
+
+    def _update_buttons(self):
+        busy = self.playback is not None or self.generating_id is not None
+        has = self.current_item() is not None
+        self.btn_new.state(["disabled"] if busy else ["!disabled"])
+        for b in (self.btn_edit, self.btn_delete):
+            b.state(["!disabled"] if has and not busy else ["disabled"])
+        self.btn_play.state(["!disabled"] if has and not busy else ["disabled"])
+        self.btn_pause.state(["!disabled"] if self.playback else ["disabled"])
+        self.btn_stop.state(["!disabled"] if busy else ["disabled"])
+        self.history.config(state="disabled" if busy else "normal")
+        for box in self.route_boxes:
+            box.state(["disabled"] if self.playback else ["!disabled", "readonly"])
+        self.btn_pause.config(text="⏵ Devam" if self.playback and self.playback.paused else "⏸ Duraklat")
+
+    # ------------------------------------------------------------------ editing
+    def new_item(self):
+        Editor(self, None)
+
+    def edit_item(self):
+        item = self.current_item()
+        if item and self.playback is None and self.generating_id is None:
+            Editor(self, item)
+
+    def delete_item(self):
+        item = self.current_item()
+        if item and messagebox.askyesno("Sil", f"\"{item['title']}\" ve ses dosyaları silinsin mi?"):
+            self.store.delete(item["id"])
+            self.refresh_list(select=self.store.items[0]["id"] if self.store.items else None)
+
+    def on_editor_saved(self, item: dict):
+        removed = self.store.save_item(item)
+        self.refresh_list(select=item["id"])
+        if removed:
+            self.status_var.set(f"En eski kayıt silindi: {removed[0]['title']}")
+        self.start_generation(item["id"])
+
+    # ------------------------------------------------------------------ generation
+    def _preload_model(self):
+        try:
+            self.engine.load()
+        except Exception as e:
+            self.events.put(("model_error", str(e)))
+
+    def start_generation(self, item_id: str, then_play: bool = False):
+        item = self.store.get(item_id)
+        if not item:
+            return
+        self.generating_id = item_id
+        self.play_after_generation = then_play
+        self.cancel_gen = threading.Event()
+        self.status_var.set("Ses oluşturuluyor…")
+        self.progress.config(value=0, maximum=100)
+        self._update_buttons()
+
+        def work():
+            try:
+                updated = self.engine.generate(
+                    item, self.store.item_dir(item_id),
+                    progress=lambda n, t: self.events.put(("gen_progress", (n, t))), cancel=self.cancel_gen)
+                self.events.put(("gen_done", updated))
+            except engine.Cancelled:
+                self.events.put(("gen_cancelled", None))
+            except Exception as e:
+                self.events.put(("gen_error", str(e)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    # ------------------------------------------------------------------ playback
+    def play(self, from_selected: bool = False):
+        item = self.current_item()
+        if not item or self.playback is not None or self.generating_id is not None:
+            return
+        if engine.needs_generation(item, self.store.item_dir(item["id"])):
+            self.start_generation(item["id"], then_play=True)
+            return
+        start = 0
+        if from_selected and self.tree.selection():
+            start = int(self.tree.selection()[0])
+        devices = {"mic": self._device_index("mic"), "speaker": self._device_index("speaker"),
+                   "monitor": self._device_index("monitor")}
+        routes_used = {item["speakers"].get(s["speaker"], {}).get("route", "mic")
+                       for s in item["segments"][start:] if "text" in s}
+        if "mic" in routes_used and devices["mic"] is None:
+            messagebox.showwarning(
+                "Sanal mikrofon yok",
+                "🎤 Mikrofon kanalı için bir sanal kablo seçilmedi.\n\n"
+                "Mikrofon simülasyonu için VB-Audio Virtual Cable gerekli (README.md). Kurduktan sonra "
+                "⟳ Yenile'ye basın ve Mikrofon kanalında \"CABLE Input\" seçin.\n\n"
+                "Tüm konuşmayı hoparlörden çalmak istiyorsanız konuşmacıların kanalını 🔊 Hoparlör yapın.")
+            return
+        if "speaker" in routes_used and devices["speaker"] is None:
+            messagebox.showwarning("Cihaz seçilmedi", "🔊 Hoparlör kanalı için bir çıkış cihazı seçin.")
+            return
+        if {"mic", "speaker"} <= routes_used and devices["mic"] == devices["speaker"]:
+            if not messagebox.askyesno(
+                    "Aynı cihaz",
+                    "🎤 Mikrofon ve 🔊 Hoparlör kanalları aynı cihaza ayarlı. Bu durumda iki konuşmacı da "
+                    "aynı yerden çalar ve test uygulaması ikisini ayırt edemez.\n\nYine de oynatılsın mı?"):
+                return
+        delay = int(_float(self.delay_var, 3, 0, 60))
+        self.store.settings["start_delay"] = delay
+        self.store.save_settings()
+        self.total = engine.total_duration(item)
+        self.progress.config(value=0, maximum=max(self.total, 0.1))
+        self.playback = player.Playback(item, self.store.item_dir(item["id"]), devices, delay, self.events, start)
+        self.playback.start()
+        self._update_buttons()
+
+    def toggle_pause(self):
+        if self.playback:
+            self.playback.toggle_pause()
+            self._update_buttons()
+
+    def stop(self):
+        if self.playback:
+            self.playback.stop()
+        elif self.generating_id:
+            self.cancel_gen.set()
+
+    # ------------------------------------------------------------------ event loop
+    def _poll(self):
+        try:
+            while True:
+                kind, payload = self.events.get_nowait()
+                self._handle(kind, payload)
+        except queue.Empty:
+            pass
+        if self.playback is not None and self.playback.is_alive():
+            el = self.playback.elapsed
+            self.progress.config(value=min(el, self.total))
+            if self.playback.paused:
+                self.status_var.set(f"Duraklatıldı · {fmt_time(el)} / {fmt_time(self.total)}")
+            elif el > 0 or self._last_kind == "segment":
+                self.status_var.set(f"Oynatılıyor · {fmt_time(el)} / {fmt_time(self.total)}")
+        self.root.after(100, self._poll)
+
+    _last_kind = ""
+
+    def _handle(self, kind: str, payload):
+        self._last_kind = kind
+        if kind == "countdown":
+            self.status_var.set(f"{payload} sn içinde başlıyor… (test uygulamasında kaydı başlatın)")
+        elif kind == "segment":
+            self._highlight(payload)
+        elif kind == "finished":
+            self.playback = None
+            self._highlight(None)
+            self.status_var.set("Durduruldu." if payload else "Bitti ✔")
+            if not payload:
+                self.progress.config(value=self.progress["maximum"])
+            self._update_buttons()
+        elif kind == "error":
+            messagebox.showerror("Oynatma hatası", payload)
+        elif kind == "gen_progress":
+            n, total = payload
+            self.progress.config(value=n, maximum=total)
+            self.status_var.set(f"Ses oluşturuluyor… {n}/{total}")
+        elif kind == "gen_done":
+            self.store.save_item(payload, bump=False)
+            self.generating_id = None
+            self.status_var.set("Ses hazır ✔")
+            self.refresh_list(select=payload["id"])
+            if self.play_after_generation and self.selected_id == payload["id"]:
+                self.play()
+        elif kind == "gen_cancelled":
+            self.generating_id = None
+            self.status_var.set("Ses oluşturma iptal edildi.")
+            self.progress.config(value=0)
+            self.show_details()
+        elif kind == "gen_error":
+            self.generating_id = None
+            self.status_var.set("Ses oluşturulamadı.")
+            self.show_details()
+            messagebox.showerror("Ses oluşturma hatası", payload)
+        elif kind == "model_error":
+            messagebox.showerror("TTS modeli yüklenemedi", payload)
+        elif kind == "update_info":
+            self._on_update_info(*payload)
+        elif kind == "update_error":
+            msg, manual = payload
+            if manual:
+                self.status_var.set("Güncelleme denetlenemedi.")
+                messagebox.showerror("Güncelleme", f"Güncellemeler denetlenemedi:\n{msg}")
+        elif kind == "vbcable_done":
+            self._on_vbcable_done(payload)
+
+    # ------------------------------------------------------------------ voice preview
+    def preview_voice(self, voice: str | None):
+        if not voice:
+            return
+        device = self._device_index("monitor")
+        if device is None:
+            device = self._device_index("speaker")
+
+        def work():
+            try:
+                audio = self.engine.synth(engine.PREVIEW_TEXT, voice)
+                player.play_once(audio, device)
+            except Exception as e:
+                self.events.put(("error", str(e)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_close(self):
+        if self.playback:
+            self.playback.stop()
+            self.playback.join(timeout=1)
+        if self.generating_id:
+            self.cancel_gen.set()
+        self.root.destroy()
+
+
+# =========================================================================== download dialogs
+
+class ProgressDialog(tk.Toplevel):
+    """Modal progress window running `job(progress, cancel)` in a background thread."""
+
+    def __init__(self, parent, title: str, text: str, job, on_done):
+        super().__init__(parent)
+        self.title(title)
+        self.resizable(False, False)
+        self.protocol("WM_DELETE_WINDOW", self._cancel)
+        self.cancel = threading.Event()
+        self.on_done = on_done
+        self.result: tuple | None = None
+        frm = ttk.Frame(self, padding=18)
+        frm.pack(fill="both", expand=True)
+        ttk.Label(frm, text=text, wraplength=440, justify="left").pack(anchor="w")
+        self.bar = ttk.Progressbar(frm, length=440, mode="determinate", maximum=1)
+        self.bar.pack(pady=(14, 6))
+        self.lbl = ttk.Label(frm, text="Başlatılıyor…", foreground="#555")
+        self.lbl.pack(anchor="w")
+        ttk.Button(frm, text="İptal", command=self._cancel).pack(anchor="e", pady=(10, 0))
+        self._progress = (0, 0)
+        if parent.winfo_viewable():
+            self.transient(parent)
+        self.grab_set()
+
+        def run():
+            try:
+                self.result = ("ok", job(lambda d, t: setattr(self, "_progress", (d, t)), self.cancel))
+            except (models.DownloadCancelled,):
+                self.result = ("cancelled", None)
+            except Exception as e:
+                self.result = ("error", str(e))
+
+        threading.Thread(target=run, daemon=True).start()
+        self.after(150, self._tick)
+
+    def _tick(self):
+        done, total = self._progress
+        if total:
+            self.bar.config(maximum=total, value=done)
+            self.lbl.config(text=f"{done / 1e6:,.0f} / {total / 1e6:,.0f} MB  ({done * 100 // total}%)")
+        if self.result is None:
+            self.after(150, self._tick)
+            return
+        self.grab_release()
+        self.destroy()
+        self.on_done(*self.result)
+
+    def _cancel(self):
+        self.cancel.set()
+        self.lbl.config(text="İptal ediliyor…")
+
+
+class UpdateDialog:
+    def __init__(self, app: App, info: dict):
+        self.app = app
+        ProgressDialog(app.root, "Güncelleme", f"{APP_NAME} {info['version']} indiriliyor…",
+                       lambda progress, cancel: updater.download(info, progress, cancel), self._done)
+
+    def _done(self, status: str, payload):
+        if status == "ok":
+            try:
+                updater.launch_installer(payload)
+            except Exception as e:
+                messagebox.showerror("Güncelleme", str(e))
+                return
+            self.app.on_close()  # the installer replaces the files and restarts the app
+        elif status == "error":
+            messagebox.showerror("Güncelleme", f"Güncelleme indirilemedi:\n{payload}")
+            self.app.status_var.set("Güncelleme başarısız.")
+        else:
+            self.app.status_var.set("Güncelleme iptal edildi.")
+
+
+def ensure_models(root: tk.Tk) -> bool:
+    """First run: download the TTS model (~340 MB). Returns False if the user gives up."""
+    if not models.missing():
+        return True
+    size = sum(s for _, s, _ in models.missing()) / 1e6
+    if not messagebox.askokcancel(
+            APP_NAME, f"İlk kullanım için ses modeli indirilecek (~{size:,.0f} MB, tek seferlik).\n\n"
+                      "Model bilgisayarınızda çalışır; transcript'leriniz hiçbir yere gönderilmez."):
+        return False
+    outcome = {}
+    dlg = ProgressDialog(root, APP_NAME, "Ses modeli indiriliyor…",
+                         lambda progress, cancel: models.download_missing(progress, cancel),
+                         lambda status, payload: outcome.update(status=status, payload=payload))
+    root.wait_window(dlg)
+    if outcome.get("status") == "ok":
+        return True
+    if outcome.get("status") == "error":
+        messagebox.showerror(APP_NAME, f"Model indirilemedi:\n{outcome['payload']}\n\n"
+                                       "İnternet bağlantınızı kontrol edip uygulamayı tekrar açın.")
+    return False
+
+
+def selftest(out_path: str) -> int:
+    """Used by the build: checks that the frozen app can import its native parts and phonemize."""
+    try:
+        import sounddevice
+        import soundfile  # noqa: F401
+        from kokoro_onnx.tokenizer import Tokenizer
+        phonemes = Tokenizer().phonemize("Good morning, how are you feeling today?", "en-us")
+        assert phonemes.strip(), "empty phonemes"
+        lines = [f"OK {__version__}", f"phonemes: {phonemes}", f"portaudio: {sounddevice.get_portaudio_version()[1]}"]
+        if not models.missing():
+            audio = engine.Engine().synth("Self test.", "af_heart")
+            lines.append(f"tts: {len(audio) / engine.SAMPLE_RATE:.2f}s")
+        code = 0
+    except Exception as e:
+        import traceback
+        lines, code = ["FAIL", traceback.format_exc()], 1
+    with open(out_path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+    return code
+
+
+def main():
+    if len(sys.argv) >= 3 and sys.argv[1] == "--selftest":
+        sys.exit(selftest(sys.argv[2]))
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)  # crisp text on high-DPI screens
+    except Exception:
+        pass
+    root = tk.Tk()
+    tkfont.nametofont("TkDefaultFont").configure(family="Segoe UI", size=10)
+    tkfont.nametofont("TkTextFont").configure(family="Segoe UI", size=10)
+    root.withdraw()
+    if not ensure_models(root):
+        root.destroy()
+        return
+    root.deiconify()
+    App(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

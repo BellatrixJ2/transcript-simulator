@@ -1,0 +1,32 @@
+name: Release
+
+# Push a tag like v1.2.3 -> builds the Windows installer and publishes a GitHub Release.
+# Installed apps pick it up via Yardım → Güncellemeleri denetle (and an automatic check on start).
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Build installer
+        shell: pwsh
+        run: ./build.ps1 -Version "${{ github.ref_name }}" -Python python
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/TranscriptSimulator-Setup-*.exe
+            dist/TranscriptSimulator-Setup-*.exe.sha256
+          generate_release_notes: true

@@ -28,6 +28,7 @@ WizardStyle=modern
 CloseApplications=yes
 RestartApplications=no
 UninstallDisplayIcon={app}\{#AppExe}
+SetupIconFile=..\assets\app.ico
 UninstallDisplayName={#AppName}
 SetupLogging=yes
 

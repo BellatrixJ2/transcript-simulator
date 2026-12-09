@@ -1,4 +1,4 @@
-"""Transcript Simulator — plays a transcript as if it were spoken into your microphone
+﻿"""Transcript Simulator — plays a transcript as if it were spoken into your microphone
 (through a virtual audio cable) and, optionally, the other party through your speakers."""
 from __future__ import annotations
 
@@ -15,14 +15,16 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
-from tkinter import font as tkfont
+
+import customtkinter as ctk
 
 import engine
 import models
 import noise
 import player
+import theme as th
 import updater
-from i18n import LANGUAGES, get_language, set_language, t
+from i18n import get_language, set_language, t
 from paths import DATA_DIR, FROZEN, USER_DIR, VBCABLE_SCRIPT
 from storage import MAX_ITEMS, Store
 from version import __version__
@@ -51,95 +53,112 @@ def fmt_time(seconds: float) -> str:
 
 def _float(var: tk.Variable, default: float, lo: float, hi: float) -> float:
     try:
-        return min(max(float(var.get()), lo), hi)
+        return min(max(float(str(var.get()).replace(",", ".")), lo), hi)
     except (tk.TclError, ValueError):
         return default
 
 
+def _short(text: str, n: int) -> str:
+    return text if len(text) <= n else text[: n - 1] + "…"
+
+
+def _grab_when_visible(win: tk.Toplevel) -> None:
+    def grab():
+        try:
+            win.grab_set()
+        except tk.TclError:
+            win.after(100, grab)
+    win.after(150, grab)
+
+
 # =========================================================================== editor
 
-class Editor(tk.Toplevel):
+class Editor(ctk.CTkToplevel):
     def __init__(self, app: "App", item: dict | None):
-        super().__init__(app.root)
+        super().__init__(app.root, fg_color=th.PANEL)
+        th.set_window_icon(self)
         self.app, self.item = app, item
         self.title(t("editor.title_edit") if item else t("editor.title_new"))
-        self.geometry("960x800")
-        self.minsize(760, 600)
+        self.geometry("1000x840")
+        self.minsize(820, 660)
         self.transient(app.root)
         self.speakers: dict[str, dict] = {k: dict(v) for k, v in (item or {}).get("speakers", {}).items()}
         self.rows: dict[str, tuple[tk.StringVar, tk.StringVar, tk.BooleanVar]] = {}
         self._debounce = None
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(1, weight=1)
+        src = item or {}
 
-        frm = ttk.Frame(self, padding=14)
-        frm.pack(fill="both", expand=True)
+        # -- title
+        top = th.card(self)
+        top.grid(row=0, column=0, sticky="ew", padx=16, pady=(16, 8))
+        top.grid_columnconfigure(1, weight=1)
+        th.label(top, t("editor.name"), "label").grid(row=0, column=0, padx=(16, 10), pady=14)
+        self.title_var = tk.StringVar(value=src.get("title", ""))
+        th.entry(top, self.title_var).grid(row=0, column=1, sticky="ew", pady=14)
+        th.button(top, t("editor.load_file"), self._load_file, "secondary", "sm").grid(row=0, column=2, padx=14)
 
-        top = ttk.Frame(frm)
-        top.pack(fill="x")
-        ttk.Label(top, text=t("editor.name")).pack(side="left")
-        self.title_var = tk.StringVar(value=(item or {}).get("title", ""))
-        ttk.Entry(top, textvariable=self.title_var).pack(side="left", fill="x", expand=True, padx=8)
-        ttk.Button(top, text=t("editor.load_file"), command=self._load_file).pack(side="right")
-
-        ttk.Label(frm, text=t("editor.hint"), foreground="#555", wraplength=920, justify="left").pack(fill="x", pady=(10, 6))
-
-        txt = ttk.Frame(frm)
-        txt.pack(fill="both", expand=True)
-        self.text = tk.Text(txt, wrap="word", undo=True, height=12, font=("Consolas", 10), padx=6, pady=6)
-        sb = ttk.Scrollbar(txt, command=self.text.yview)
-        self.text.configure(yscrollcommand=sb.set)
-        self.text.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
+        # -- transcript
+        tc = th.card(self)
+        tc.grid(row=1, column=0, sticky="nsew", padx=16, pady=8)
+        tc.grid_columnconfigure(0, weight=1)
+        tc.grid_rowconfigure(2, weight=1)
+        th.label(tc, t("editor.transcript"), "title").grid(row=0, column=0, sticky="w", padx=16, pady=(14, 2))
+        th.label(tc, t("editor.hint"), "hint", wraplength=900).grid(row=1, column=0, sticky="ew", padx=16, pady=(0, 8))
+        self.text = ctk.CTkTextbox(tc, wrap="word", undo=True, font=th.font(13), fg_color=th.WHITE,
+                                   text_color=th.TEXT, border_width=1, border_color=th.FIELD_BORDER, corner_radius=10)
+        self.text.grid(row=2, column=0, sticky="nsew", padx=16, pady=(0, 16))
         if item:
             self.text.insert("1.0", item["transcript"])
         self.text.edit_modified(False)
         self.text.bind("<<Modified>>", self._on_modified)
 
-        self.spk_frame = ttk.LabelFrame(frm, text=t("editor.speakers"), padding=8)
-        self.spk_frame.pack(fill="x", pady=(10, 0))
-        self.spk_grid = ttk.Frame(self.spk_frame)
-        self.spk_grid.pack(fill="x")
-
-        # background noise settings (shared by all speakers that have the box ticked)
-        ncfg = {**noise.DEFAULT_NOISE, **((item or {}).get("noise") or {})}
-        nf = ttk.Frame(self.spk_frame)
-        nf.pack(fill="x", pady=(8, 0))
-        ttk.Separator(self.spk_frame).pack(fill="x", before=nf, pady=(6, 0))
+        # -- speakers + background noise
+        sc = th.card(self)
+        sc.grid(row=2, column=0, sticky="ew", padx=16, pady=8)
+        sc.grid_columnconfigure(0, weight=1)
+        th.label(sc, t("editor.speakers"), "title").grid(row=0, column=0, sticky="w", padx=16, pady=(14, 6))
+        self.spk_grid = ctk.CTkFrame(sc, fg_color="transparent")
+        self.spk_grid.grid(row=1, column=0, sticky="ew", padx=12)
+        th.separator(sc).grid(row=2, column=0, sticky="ew", padx=16, pady=(10, 0))
+        nf = ctk.CTkFrame(sc, fg_color="transparent")
+        nf.grid(row=3, column=0, sticky="ew", padx=16, pady=(10, 14))
+        ncfg = {**noise.DEFAULT_NOISE, **(src.get("noise") or {})}
         self.noise_type_var = tk.StringVar(value=noise.type_label(ncfg["type"]))
         self.noise_level_var = tk.StringVar(value=noise.level_label(int(ncfg["snr"])))
         self.noise_file = ncfg.get("file", "")
-        ttk.Label(nf, text=t("editor.noise")).pack(side="left")
-        type_box = ttk.Combobox(nf, textvariable=self.noise_type_var, state="readonly", width=34,
-                                values=[noise.type_label(k) for k in noise.NOISE_TYPES])
-        type_box.pack(side="left", padx=(4, 14))
-        type_box.bind("<<ComboboxSelected>>", lambda _e: self._update_noise_file())
-        ttk.Label(nf, text=t("editor.noise_level")).pack(side="left")
-        ttk.Combobox(nf, textvariable=self.noise_level_var, state="readonly", width=20,
-                     values=[noise.level_label(s) for s in noise.SNR_LEVELS]).pack(side="left", padx=(4, 14))
-        ttk.Button(nf, text=t("editor.preview"), width=9, command=self._preview_noise).pack(side="left")
-        self.noise_file_btn = ttk.Button(nf, text=t("editor.noise_file"), command=self._pick_noise_file)
-        self.noise_file_lbl = ttk.Label(nf, text="", foreground="#555")
+        th.label(nf, t("editor.noise"), "label").pack(side="left")
+        th.select(nf, self.noise_type_var, [noise.type_label(k) for k in noise.NOISE_TYPES], width=300,
+                  command=self._update_noise_file).pack(side="left", padx=(8, 16))
+        th.label(nf, t("editor.noise_level"), "label").pack(side="left")
+        th.select(nf, self.noise_level_var, [noise.level_label(s) for s in noise.SNR_LEVELS],
+                  width=190).pack(side="left", padx=(8, 12))
+        th.button(nf, t("editor.preview"), self._preview_noise, "ghost", "sm", width=90).pack(side="left")
+        self.noise_file_btn = th.button(nf, t("editor.noise_file"), self._pick_noise_file, "secondary", "sm")
+        self.noise_file_lbl = th.label(nf, "", "hint")
         self._update_noise_file()
 
-        prm = ttk.Frame(frm)
-        prm.pack(fill="x", pady=(10, 0))
-        src = item or {}
-        self.speed_var = tk.DoubleVar(value=src.get("speed", 1.0))
-        self.line_gap_var = tk.DoubleVar(value=src.get("line_gap", 0.35))
-        self.turn_gap_var = tk.DoubleVar(value=src.get("turn_gap", 0.8))
-        for key, var, lo, hi, step in (("editor.speed", self.speed_var, 0.5, 2.0, 0.05),
-                                       ("editor.line_gap", self.line_gap_var, 0.0, 10.0, 0.05),
-                                       ("editor.turn_gap", self.turn_gap_var, 0.0, 10.0, 0.1)):
-            ttk.Label(prm, text=t(key)).pack(side="left")
-            ttk.Spinbox(prm, from_=lo, to=hi, increment=step, textvariable=var, width=6).pack(side="left", padx=(4, 18))
+        # -- playback parameters
+        pc = th.card(self)
+        pc.grid(row=3, column=0, sticky="ew", padx=16, pady=8)
+        th.label(pc, t("editor.playback"), "title").pack(side="left", padx=(16, 20), pady=14)
+        self.speed_var = tk.StringVar(value=str(src.get("speed", 1.0)))
+        self.line_gap_var = tk.StringVar(value=str(src.get("line_gap", 0.35)))
+        self.turn_gap_var = tk.StringVar(value=str(src.get("turn_gap", 0.8)))
+        for key, var in (("editor.speed", self.speed_var), ("editor.line_gap", self.line_gap_var),
+                         ("editor.turn_gap", self.turn_gap_var)):
+            th.label(pc, t(key), "label").pack(side="left")
+            th.entry(pc, var, width=64, justify="center").pack(side="left", padx=(8, 20))
 
-        btn = ttk.Frame(frm)
-        btn.pack(fill="x", pady=(14, 0))
-        ttk.Button(btn, text=t("editor.save"), style="Accent.TButton", command=self._save).pack(side="right")
-        ttk.Button(btn, text=t("editor.cancel"), command=self.destroy).pack(side="right", padx=8)
+        # -- footer
+        ft = ctk.CTkFrame(self, fg_color="transparent")
+        ft.grid(row=4, column=0, sticky="ew", padx=16, pady=(8, 16))
+        th.button(ft, t("editor.save"), self._save, "primary", "md").pack(side="right")
+        th.button(ft, t("editor.cancel"), self.destroy, "secondary", "md").pack(side="right", padx=10)
 
         self._refresh_speakers()
-        self.text.focus_set()
-        self.grab_set()
+        self.after(200, self.text.focus_set)
+        _grab_when_visible(self)
 
     # -- transcript input
     def _load_file(self):
@@ -174,9 +193,9 @@ class Editor(tk.Toplevel):
 
     def _update_noise_file(self):
         if self._noise_type() == "custom":
-            self.noise_file_btn.pack(side="left", padx=(14, 6))
+            self.noise_file_btn.pack(side="left", padx=(16, 8))
             self.noise_file_lbl.pack(side="left")
-            self.noise_file_lbl.config(text=Path(self.noise_file).name if self.noise_file else "")
+            self.noise_file_lbl.configure(text=_short(Path(self.noise_file).name, 28) if self.noise_file else "")
         else:
             self.noise_file_btn.pack_forget()
             self.noise_file_lbl.pack_forget()
@@ -218,28 +237,25 @@ class Editor(tk.Toplevel):
             w.destroy()
         self.rows = {}
         if not names:
-            ttk.Label(g, text=t("editor.no_text"), foreground="#777").grid(row=0, column=0, sticky="w")
+            th.label(g, t("editor.no_text"), "subtitle").grid(row=0, column=0, sticky="w", padx=4, pady=4)
             return
         for c, key in enumerate(("editor.col_speaker", "editor.col_voice", "editor.col_channel", "editor.col_noise")):
-            ttk.Label(g, text=t(key), foreground="#555").grid(row=0, column=c, sticky="w", padx=4)
+            th.label(g, t(key), "hint").grid(row=0, column=c, sticky="w", padx=6, pady=(0, 2))
         for r, name in enumerate(names, 1):
             cfg = self.speakers[name]
             voice_var = tk.StringVar(value=engine.voice_label(cfg["voice"]))
             route_var = tk.StringVar(value=route_label(cfg["route"]))
             noise_var = tk.BooleanVar(value=bool(cfg.get("noise")))
-            ttk.Label(g, text=name, font=("Segoe UI", 10, "bold")).grid(row=r, column=0, sticky="w", padx=4, pady=2)
-            ttk.Combobox(g, textvariable=voice_var, values=self.app.voice_labels,
-                         state="readonly", width=24).grid(row=r, column=1, padx=4, pady=2)
-            ttk.Combobox(g, textvariable=route_var, values=route_labels(),
-                         state="readonly", width=14).grid(row=r, column=2, padx=4, pady=2)
-            ttk.Checkbutton(g, variable=noise_var).grid(row=r, column=3, padx=4, pady=2)
-            ttk.Button(g, text=t("editor.preview"), width=9,
-                       command=lambda v=voice_var: self.app.preview_voice(self.app.voice_by_label.get(v.get()))
-                       ).grid(row=r, column=4, padx=4, pady=2)
+            th.label(g, _short(name, 22), "strong").grid(row=r, column=0, sticky="w", padx=6, pady=4)
+            th.select(g, voice_var, self.app.voice_labels, width=220).grid(row=r, column=1, padx=6, pady=4)
+            th.select(g, route_var, route_labels(), width=160).grid(row=r, column=2, padx=6, pady=4)
+            th.checkbox(g, noise_var).grid(row=r, column=3, padx=(10, 6), pady=4, sticky="w")
+            th.button(g, t("editor.preview"), lambda v=voice_var: self.app.preview_voice(self.app.voice_by_label.get(v.get())),
+                      "ghost", "sm", width=90).grid(row=r, column=4, padx=6, pady=4)
             self.rows[name] = (voice_var, route_var, noise_var)
         if len(names) > 1 and not any(route_from_label(rv.get()) == "speaker" for _, rv, _ in self.rows.values()):
-            ttk.Label(g, foreground="#a15c00", text=t("editor.need_speaker_route")
-                      ).grid(row=len(names) + 1, column=0, columnspan=5, sticky="w", padx=4, pady=(4, 0))
+            th.chip(g, t("editor.need_speaker_route"), "warning").grid(
+                row=len(names) + 1, column=0, columnspan=5, sticky="w", padx=6, pady=(6, 0))
 
     # -- save
     def _save(self):
@@ -259,7 +275,7 @@ class Editor(tk.Toplevel):
         title = self.title_var.get().strip()
         if not title:
             first = next(s["text"] for s in segments if "text" in s)
-            title = first[:40] + ("…" if len(first) > 40 else "")
+            title = _short(first, 40)
         item = dict(self.item or {})
         item.update({
             "id": item.get("id") or uuid.uuid4().hex[:12],
@@ -279,7 +295,7 @@ class Editor(tk.Toplevel):
 # =========================================================================== main app
 
 class App:
-    def __init__(self, root: tk.Tk, store: Store):
+    def __init__(self, root: ctk.CTk, store: Store):
         self.root = root
         self.store = store
         self.engine = engine.Engine()
@@ -293,11 +309,13 @@ class App:
         self.voice_by_label = dict(zip(self.voice_labels, self.voice_names))
         self.devices: list[tuple[int, str]] = []
         self.preview_mixer = player.PreviewMixer()
+        self.hist_rows: dict[str, ctk.CTkFrame] = {}
+        self.total = 0.0
 
         root.title(f"{APP_NAME} {__version__}")
-        root.geometry("1100x720")
-        root.minsize(900, 600)
-        self._build_menu()
+        root.geometry("1220x800")
+        root.minsize(1040, 680)
+        root.configure(fg_color=th.PANEL)
         self._build()
         self.refresh_devices(rescan=False)
         self.refresh_list(select=self.store.items[0]["id"] if self.store.items else None)
@@ -307,27 +325,200 @@ class App:
         if FROZEN and time.time() - self.store.settings.get("last_update_check", 0) > UPDATE_CHECK_INTERVAL:
             root.after(3000, lambda: self.check_updates(manual=False))
 
-    # ------------------------------------------------------------------ menu / language / update
-    def _build_menu(self):
-        bar = tk.Menu(self.root)
-        langm = tk.Menu(bar, tearoff=False)
-        self.lang_var = tk.StringVar(value=get_language())
-        for code, name in LANGUAGES.items():
-            langm.add_radiobutton(label=name, value=code, variable=self.lang_var,
-                                  command=lambda c=code: self.change_language(c))
-        helpm = tk.Menu(bar, tearoff=False)
-        helpm.add_command(label=t("menu.check_updates"), command=self.check_updates)
-        helpm.add_command(label=t("menu.install_cable"), command=self.install_vbcable)
-        helpm.add_separator()
-        helpm.add_command(label=t("menu.open_data"), command=lambda: os.startfile(DATA_DIR) if DATA_DIR.exists() else None)
-        helpm.add_command(label=t("menu.github"), command=lambda: webbrowser.open(updater.RELEASES_PAGE))
-        helpm.add_separator()
-        helpm.add_command(label=t("menu.about"), command=lambda: messagebox.showinfo(
-            t("menu.about"), t("about.text", app=APP_NAME, ver=__version__, data=USER_DIR)))
-        bar.add_cascade(label=t("menu.language"), menu=langm)
-        bar.add_cascade(label=t("menu.help"), menu=helpm)
-        self.root.config(menu=bar)
+    # ------------------------------------------------------------------ layout
+    def _build(self):
+        self.root.grid_columnconfigure(0, weight=1)
+        self.root.grid_rowconfigure(1, weight=1)
+        self._build_header()
 
+        body = ctk.CTkFrame(self.root, fg_color="transparent")
+        body.grid(row=1, column=0, sticky="nsew", padx=16, pady=(14, 16))
+        body.grid_columnconfigure(1, weight=1)
+        body.grid_rowconfigure(0, weight=1)
+        self._build_sidebar(body)
+        self._build_details(body)
+        self._build_devices(body)
+        self._build_transport(body)
+
+    def _build_header(self):
+        head = ctk.CTkFrame(self.root, fg_color=th.WHITE, corner_radius=0, height=64)
+        head.grid(row=0, column=0, sticky="ew")
+        th.separator(self.root).grid(row=0, column=0, sticky="sew")
+        try:
+            logo = tk.PhotoImage(file=str(th.LOGO_FILE))
+            if self.root.winfo_fpixels("1i") / 96.0 < 1.25:
+                logo = logo.subsample(2)
+            self._logo = logo
+            tk.Label(head, image=logo, bg=th.WHITE, bd=0).pack(side="left", padx=(18, 10), pady=10)
+        except tk.TclError:
+            pass
+        names = ctk.CTkFrame(head, fg_color="transparent")
+        names.pack(side="left", pady=10)
+        th.label(names, APP_NAME, "title").pack(anchor="w")
+        th.label(names, t("app.subtitle"), "hint").pack(anchor="w")
+        th.chip(head, f"v{__version__}", "neutral").pack(side="left", padx=12)
+
+        self.more_btn = th.button(head, "", self._show_more_menu, "icon", "md", icon="more")
+        self.more_btn.pack(side="right", padx=(6, 18))
+        th.button(head, "", self.check_updates, "icon", "md", icon="refresh").pack(side="right", padx=6)
+        langs = ctk.CTkFrame(head, fg_color=th.TINT, corner_radius=12, border_width=1, border_color=th.FIELD_BORDER)
+        langs.pack(side="right", padx=10)
+        for code in ("en", "tr"):
+            active = code == get_language()
+            b = th.button(langs, code.upper(), lambda c=code: self.change_language(c), "ghost", "sm", width=44)
+            b.configure(fg_color=th.WHITE if active else "transparent", text_color=th.VIOLET_DEEP if active else th.MUTED)
+            b.pack(side="left", padx=3, pady=3)
+
+        self.more_menu = th.style_menu(tk.Menu(self.root, tearoff=False))
+        self.more_menu.add_command(label=t("menu.check_updates"), command=self.check_updates)
+        self.more_menu.add_command(label=t("menu.install_cable"), command=self.install_vbcable)
+        self.more_menu.add_separator()
+        self.more_menu.add_command(label=t("menu.open_data"),
+                                   command=lambda: os.startfile(DATA_DIR) if DATA_DIR.exists() else None)
+        self.more_menu.add_command(label=t("menu.github"), command=lambda: webbrowser.open(updater.RELEASES_PAGE))
+        self.more_menu.add_separator()
+        self.more_menu.add_command(label=t("menu.about"), command=lambda: messagebox.showinfo(
+            t("menu.about"), t("about.text", app=APP_NAME, ver=__version__, data=USER_DIR)))
+
+    def _show_more_menu(self):
+        b = self.more_btn
+        self.more_menu.tk_popup(b.winfo_rootx(), b.winfo_rooty() + b.winfo_height() + 4)
+
+    def _build_sidebar(self, body):
+        side = th.card(body, width=320)
+        side.grid(row=0, column=0, rowspan=3, sticky="nsw", padx=(0, 14))
+        side.grid_propagate(False)
+        side.grid_columnconfigure(0, weight=1)
+        side.grid_rowconfigure(1, weight=1)
+        hd = ctk.CTkFrame(side, fg_color="transparent")
+        hd.grid(row=0, column=0, sticky="ew", padx=16, pady=(14, 8))
+        th.label(hd, t("main.history"), "title").pack(side="left")
+        self.count_chip = th.chip(hd, "", "neutral")
+        self.count_chip.pack(side="right")
+        self.hist_list = ctk.CTkScrollableFrame(side, fg_color="transparent", scrollbar_button_color=th.PANEL_BORDER,
+                                                scrollbar_button_hover_color=th.HOVER_BORDER)
+        self.hist_list.grid(row=1, column=0, sticky="nsew", padx=(8, 4))
+        self.hist_empty = th.label(self.hist_list, t("main.empty_history"), "subtitle", justify="center", anchor="center")
+        bf = ctk.CTkFrame(side, fg_color="transparent")
+        bf.grid(row=2, column=0, sticky="ew", padx=14, pady=14)
+        bf.grid_columnconfigure(0, weight=1)
+        self.btn_new = th.button(bf, t("main.new"), self.new_item, "primary", "md")
+        self.btn_new.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        self.btn_edit = th.button(bf, t("main.edit"), self.edit_item, "secondary", "md", width=96)
+        self.btn_edit.grid(row=0, column=1, padx=(0, 6))
+        self.btn_delete = th.button(bf, "", self.delete_item, "danger", "md", icon="delete")
+        self.btn_delete.grid(row=0, column=2)
+
+    def _build_details(self, body):
+        det = th.card(body)
+        det.grid(row=0, column=1, sticky="nsew")
+        det.grid_columnconfigure(0, weight=1)
+        det.grid_rowconfigure(2, weight=1)
+        head = ctk.CTkFrame(det, fg_color="transparent")
+        head.grid(row=0, column=0, sticky="ew", padx=18, pady=(14, 4))
+        head.grid_columnconfigure(1, weight=1)
+        th.tile(head, "doc", 36).grid(row=0, column=0, rowspan=2, padx=(0, 12))
+        self.title_lbl = th.label(head, "", "title")
+        self.title_lbl.grid(row=0, column=1, sticky="w")
+        self.info_lbl = th.label(head, "", "subtitle")
+        self.info_lbl.grid(row=1, column=1, sticky="w")
+        self.ready_chip = th.chip(head, "", "neutral")
+        self.ready_chip.grid(row=0, column=2, rowspan=2, sticky="e")
+        self.route_frame = ctk.CTkFrame(det, fg_color="transparent")
+        self.route_frame.grid(row=1, column=0, sticky="ew", padx=18, pady=(6, 8))
+        self.route_boxes: list[ctk.CTkComboBox] = []
+        tv = ctk.CTkFrame(det, fg_color=th.WHITE, corner_radius=10, border_width=1, border_color=th.HAIRLINE)
+        tv.grid(row=2, column=0, sticky="nsew", padx=18)
+        tv.grid_columnconfigure(0, weight=1)
+        tv.grid_rowconfigure(0, weight=1)
+        self.tree = ttk.Treeview(tv, columns=("n", "speaker", "route", "text", "dur"), show="headings",
+                                 selectmode="browse", style="Buddy.Treeview")
+        for col, key, width, stretch in (("n", None, 44, False), ("speaker", "main.col_speaker", 130, False),
+                                         ("route", "main.col_channel", 160, False), ("text", "main.col_text", 400, True),
+                                         ("dur", "main.col_duration", 70, False)):
+            self.tree.heading(col, text=t(key) if key else "#", anchor="w")
+            self.tree.column(col, width=width, stretch=stretch, anchor="w")
+        self.tree.tag_configure("current", background=th.LIVE_ROW, foreground=th.TEAL_DEEP)
+        self.tree.tag_configure("pause", foreground=th.MUTED)
+        self.tree.grid(row=0, column=0, sticky="nsew", padx=(1, 0), pady=1)
+        sb = th.scrollbar(tv, self.tree.yview)
+        sb.grid(row=0, column=1, sticky="ns", padx=(0, 2), pady=4)
+        self.tree.configure(yscrollcommand=sb.set)
+        self.tree.bind("<Double-Button-1>", self._on_tree_double)
+        self.tree.bind("<Button-1>", self._on_tree_click)
+        th.label(det, t("main.tip"), "hint").grid(row=3, column=0, sticky="w", padx=18, pady=(8, 14))
+
+    def _build_devices(self, body):
+        dev = th.card(body)
+        dev.grid(row=1, column=1, sticky="ew", pady=(14, 0))
+        dev.grid_columnconfigure(1, weight=1)
+        hd = ctk.CTkFrame(dev, fg_color="transparent")
+        hd.grid(row=0, column=0, columnspan=2, sticky="ew", padx=18, pady=(14, 6))
+        th.tile(hd, "speaker", 30).pack(side="left", padx=(0, 10))
+        th.label(hd, t("devices.title"), "title").pack(side="left")
+        th.button(hd, t("devices.refresh"), self.refresh_devices, "secondary", "sm").pack(side="right")
+        self.dev_vars = {k: tk.StringVar() for k in ("mic", "speaker", "monitor")}
+        self.dev_boxes: dict[str, ctk.CTkComboBox] = {}
+        for r, key in enumerate(("mic", "speaker", "monitor"), 1):
+            cell = ctk.CTkFrame(dev, fg_color="transparent")
+            cell.grid(row=r, column=0, sticky="w", padx=(18, 14), pady=4)
+            th.label(cell, t(f"devices.{key}"), "label").pack(anchor="w")
+            th.label(cell, t(f"devices.{key}_hint"), "hint").pack(anchor="w")
+            box = th.select(dev, self.dev_vars[key], [], width=300, command=self._save_device_settings)
+            box.grid(row=r, column=1, sticky="ew", padx=(0, 18), pady=4)
+            self.dev_boxes[key] = box
+        self.notice = ctk.CTkFrame(dev, fg_color=th.NOTICE_BG, corner_radius=10, border_width=1,
+                                   border_color=th.NOTICE_BORDER)
+        self.notice.grid(row=4, column=0, columnspan=2, sticky="ew", padx=18, pady=(8, 14))
+        self.notice.grid_columnconfigure(0, weight=1)
+        th.label(self.notice, t("devices.no_cable"), "body", text_color=th.NOTICE_TEXT,
+                 wraplength=560).grid(row=0, column=0, sticky="w", padx=12, pady=10)
+        th.button(self.notice, t("devices.install_cable"), self.install_vbcable, "primary", "sm").grid(
+            row=0, column=1, padx=12, pady=10)
+        self.dev_pad = ctk.CTkFrame(dev, fg_color="transparent", height=10)
+        self.dev_pad.grid(row=5, column=0)
+
+    def _build_transport(self, body):
+        bar = th.card(body)
+        bar.grid(row=2, column=1, sticky="ew", pady=(14, 0))
+        self.btn_play = th.button(bar, t("main.play"), self.play, "primary", "lg", width=130)
+        self.btn_pause = th.button(bar, t("main.pause"), self.toggle_pause, "secondary", "lg", width=130)
+        self.btn_stop = th.button(bar, t("main.stop"), self.stop, "danger", "lg", width=120)
+        self.btn_play.pack(side="left", padx=(16, 8), pady=14)
+        self.btn_pause.pack(side="left", padx=(0, 8), pady=14)
+        self.btn_stop.pack(side="left", pady=14)
+        th.label(bar, t("main.delay"), "label").pack(side="left", padx=(22, 8))
+        self.delay_var = tk.StringVar(value=str(int(self.store.settings.get("start_delay", 3))))
+        th.entry(bar, self.delay_var, width=52, justify="center").pack(side="left")
+
+        right = ctk.CTkFrame(bar, fg_color="transparent")
+        right.pack(side="right", padx=18, pady=10)
+        top = ctk.CTkFrame(right, fg_color="transparent")
+        top.pack(anchor="e")
+        self.live_dot = ctk.CTkFrame(top, width=8, height=8, corner_radius=4, fg_color=th.SUCCESS)
+        self.status_var = tk.StringVar(value=t("status.ready"))
+        self.status_lbl = ctk.CTkLabel(top, textvariable=self.status_var, font=th.font(12, "semibold"),
+                                       text_color=th.INK_SOFT)
+        self.status_lbl.pack(side="left")
+        self.timer_chip = th.chip(top, "", "teal", width=112)
+        self.progress = th.progress(right, width=260)
+        self.progress.pack(anchor="e", pady=(8, 0))
+
+    def _set_progress(self, fraction: float):
+        self.progress.set(max(0.0, min(1.0, fraction)))
+
+    def _set_live(self, live: bool, timer: str = ""):
+        if live:
+            self.live_dot.pack(side="left", padx=(0, 8), before=self.status_lbl)
+        else:
+            self.live_dot.pack_forget()
+        if timer:
+            self.timer_chip.configure(text=f"  {timer}  ")
+            self.timer_chip.pack(side="left", padx=(10, 0))
+        else:
+            self.timer_chip.pack_forget()
+
+    # ------------------------------------------------------------------ language / update
     def change_language(self, code: str):
         if code == self.store.settings.get("language", "en"):
             return
@@ -383,8 +574,8 @@ class App:
         if not messagebox.askyesno("VB-Audio Virtual Cable", t("cable.confirm")):
             return
         self.status_var.set(t("cable.installing"))
-        self.progress.config(mode="indeterminate")
-        self.progress.start(15)
+        self.progress.configure(mode="indeterminate")
+        self.progress.start()
 
         def work():
             proc = subprocess.run(
@@ -396,7 +587,8 @@ class App:
 
     def _on_vbcable_done(self, code: int):
         self.progress.stop()
-        self.progress.config(mode="determinate", value=0)
+        self.progress.configure(mode="determinate")
+        self._set_progress(0)
         self.refresh_devices()
         if code == 0:
             self.status_var.set(t("cable.done"))
@@ -406,103 +598,6 @@ class App:
             self.status_var.set(t("cable.failed_status"))
             messagebox.showerror("VB-Cable", t("cable.failed", log=os.path.join(
                 os.environ.get("TEMP", ""), "TranscriptSimulator-vbcable.log")))
-
-    # ------------------------------------------------------------------ layout
-    def _build(self):
-        style = ttk.Style()
-        style.configure("Accent.TButton", font=("Segoe UI", 10, "bold"))
-        style.configure("Big.TButton", font=("Segoe UI", 11), padding=(10, 6))
-        style.configure("Treeview", rowheight=26)
-
-        main = ttk.Frame(self.root, padding=12)
-        main.pack(fill="both", expand=True)
-        main.columnconfigure(1, weight=1)
-        main.rowconfigure(0, weight=1)
-
-        # left: history
-        left = ttk.LabelFrame(main, text=t("main.history", n=MAX_ITEMS), padding=8)
-        left.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
-        self.history = tk.Listbox(left, width=34, activestyle="none", exportselection=False,
-                                  font=("Segoe UI", 10), borderwidth=1, relief="solid", highlightthickness=0)
-        hsb = ttk.Scrollbar(left, command=self.history.yview)
-        self.history.configure(yscrollcommand=hsb.set)
-        hb = ttk.Frame(left)
-        hb.pack(side="bottom", fill="x", pady=(8, 0))
-        hsb.pack(side="right", fill="y")
-        self.history.pack(side="left", fill="both", expand=True)
-        self.history.bind("<<ListboxSelect>>", self._on_history_select)
-        self.history.bind("<Double-Button-1>", lambda _e: self.edit_item())
-        self.btn_new = ttk.Button(hb, text=t("main.new"), command=self.new_item)
-        self.btn_edit = ttk.Button(hb, text=t("main.edit"), command=self.edit_item)
-        self.btn_delete = ttk.Button(hb, text=t("main.delete"), command=self.delete_item)
-        for b in (self.btn_new, self.btn_edit, self.btn_delete):
-            b.pack(side="left", expand=True, fill="x", padx=2)
-
-        # right: details
-        right = ttk.LabelFrame(main, text=t("main.details"), padding=8)
-        right.grid(row=0, column=1, sticky="nsew")
-        right.rowconfigure(2, weight=1)
-        right.columnconfigure(0, weight=1)
-        head = ttk.Frame(right)
-        head.grid(row=0, column=0, sticky="ew", pady=(0, 6))
-        self.title_lbl = ttk.Label(head, text="", font=("Segoe UI", 12, "bold"))
-        self.title_lbl.pack(side="left")
-        self.info_lbl = ttk.Label(head, text="", foreground="#555")
-        self.info_lbl.pack(side="right")
-        self.route_frame = ttk.Frame(right)
-        self.route_frame.grid(row=1, column=0, sticky="ew", pady=(0, 6))
-        self.route_boxes: list[ttk.Combobox] = []
-        tv = ttk.Frame(right)
-        tv.grid(row=2, column=0, sticky="nsew")
-        self.tree = ttk.Treeview(tv, columns=("n", "speaker", "route", "text", "dur"), show="headings", selectmode="browse")
-        for col, key, width, stretch in (("n", None, 40, False), ("speaker", "main.col_speaker", 120, False),
-                                         ("route", "main.col_channel", 140, False), ("text", "main.col_text", 400, True),
-                                         ("dur", "main.col_duration", 60, False)):
-            self.tree.heading(col, text=t(key) if key else "#", anchor="w")
-            self.tree.column(col, width=width, stretch=stretch, anchor="w")
-        self.tree.tag_configure("current", background="#d8ecff")
-        self.tree.tag_configure("pause", foreground="#888")
-        sb = ttk.Scrollbar(tv, command=self.tree.yview)
-        self.tree.configure(yscrollcommand=sb.set)
-        self.tree.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
-        self.tree.bind("<Double-Button-1>", self._on_tree_double)
-        self.tree.bind("<Button-1>", self._on_tree_click)
-        ttk.Label(right, text=t("main.tip"), foreground="#777").grid(row=3, column=0, sticky="w", pady=(4, 0))
-
-        # devices
-        dev = ttk.LabelFrame(main, text=t("devices.title"), padding=8)
-        dev.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(10, 0))
-        dev.columnconfigure(1, weight=1)
-        self.dev_vars = {k: tk.StringVar() for k in ("mic", "speaker", "monitor")}
-        self.dev_boxes = {}
-        for r, key in enumerate(("mic", "speaker", "monitor")):
-            ttk.Label(dev, text=t(f"devices.{key}")).grid(row=r, column=0, sticky="w", padx=(0, 10), pady=2)
-            box = ttk.Combobox(dev, textvariable=self.dev_vars[key], state="readonly")
-            box.grid(row=r, column=1, sticky="ew", pady=2)
-            box.bind("<<ComboboxSelected>>", lambda _e: self._save_device_settings())
-            self.dev_boxes[key] = box
-        ttk.Button(dev, text=t("devices.refresh"), command=self.refresh_devices).grid(row=0, column=2, padx=(8, 0))
-        self.cable_warn = ttk.Label(dev, text="", foreground="#b00020")
-        self.cable_warn.grid(row=3, column=0, columnspan=2, sticky="w", pady=(4, 0))
-        self.cable_btn = ttk.Button(dev, text=t("devices.install_cable"), command=self.install_vbcable)
-        self.cable_btn.grid(row=3, column=2, padx=(8, 0), pady=(4, 0))
-
-        # transport
-        bar = ttk.Frame(main)
-        bar.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(10, 0))
-        self.btn_play = ttk.Button(bar, text=t("main.play"), style="Big.TButton", command=self.play)
-        self.btn_pause = ttk.Button(bar, text=t("main.pause"), style="Big.TButton", command=self.toggle_pause)
-        self.btn_stop = ttk.Button(bar, text=t("main.stop"), style="Big.TButton", command=self.stop)
-        for b in (self.btn_play, self.btn_pause, self.btn_stop):
-            b.pack(side="left", padx=(0, 6))
-        ttk.Label(bar, text=t("main.delay")).pack(side="left", padx=(16, 4))
-        self.delay_var = tk.IntVar(value=int(self.store.settings.get("start_delay", 3)))
-        ttk.Spinbox(bar, from_=0, to=60, textvariable=self.delay_var, width=4).pack(side="left")
-        self.progress = ttk.Progressbar(bar, length=180, mode="determinate")
-        self.progress.pack(side="right")
-        self.status_var = tk.StringVar(value=t("status.ready"))
-        ttk.Label(bar, textvariable=self.status_var, font=("Segoe UI", 10)).pack(side="right", padx=10)
 
     # ------------------------------------------------------------------ devices
     def refresh_devices(self, rescan: bool = True):
@@ -534,15 +629,16 @@ class App:
         fallback = {"mic": cable or "", "speaker": default_name, "monitor": off}
         for key, box in self.dev_boxes.items():
             values = ([off] if key == "monitor" else []) + names
-            box["values"] = values
+            box.configure(values=values)
             # The mic channel never falls back to a real speaker: that would play the
             # "microphone" lines out loud and the test app would hear them as the other party.
             self.dev_vars[key].set(wanted[key] if wanted[key] in values else fallback[key])
-        self.cable_warn.config(text="" if cable else t("devices.no_cable"))
         if cable:
-            self.cable_btn.grid_remove()
+            self.notice.grid_remove()
+            self.dev_pad.grid()
         else:
-            self.cable_btn.grid()
+            self.notice.grid()
+            self.dev_pad.grid_remove()
 
     def _save_device_settings(self):
         monitor = self.dev_vars["monitor"].get()
@@ -555,32 +651,63 @@ class App:
         name = self.dev_vars[key].get()
         return next((i for i, n in self.devices if n == name), None)
 
-    # ------------------------------------------------------------------ history / details
+    # ------------------------------------------------------------------ history
     def refresh_list(self, select: str | None = None):
-        self.history.config(state="normal")
-        self.history.delete(0, "end")
-        for item in self.store.items:
-            when = datetime.fromtimestamp(item["updated"]).strftime("%d.%m %H:%M")
-            mark = "👥" if len(item.get("speakers", {})) > 1 else "🎤"
-            self.history.insert("end", f" {mark}  {item['title']}   ·  {when}")
-        if select is not None:
-            ids = [i["id"] for i in self.store.items]
-            if select in ids:
-                self.history.selection_clear(0, "end")
-                self.history.selection_set(ids.index(select))
-                self.history.see(ids.index(select))
+        for w in self.hist_list.winfo_children():
+            if w is not self.hist_empty:
+                w.destroy()
+        self.hist_rows = {}
         self.selected_id = select if self.store.get(select or "") else None
+        for item in self.store.items:
+            self.hist_rows[item["id"]] = self._history_row(item)
+        if self.store.items:
+            self.hist_empty.pack_forget()
+        else:
+            self.hist_empty.pack(fill="x", pady=40)
+        self.count_chip.configure(text=f"  {t('main.history_count', n=len(self.store.items), max=MAX_ITEMS)}  ")
         self.show_details()
 
-    def _on_history_select(self, _e=None):
-        sel = self.history.curselection()
-        self.selected_id = self.store.items[sel[0]]["id"] if sel else None
+    def _history_row(self, item: dict) -> ctk.CTkFrame:
+        selected = item["id"] == self.selected_id
+        row = ctk.CTkFrame(self.hist_list, corner_radius=12)
+        row.pack(fill="x", pady=4, padx=(4, 6))
+        row.grid_columnconfigure(1, weight=1)
+        multi = len(item.get("speakers", {})) > 1
+        lines = sum(1 for s in (item.get("segments") or engine.parse_transcript(item["transcript"])) if "text" in s)
+        when = datetime.fromtimestamp(item["updated"]).strftime("%d.%m.%Y %H:%M")
+        tile = th.tile(row, "people" if multi else "mic", 32)
+        tile.grid(row=0, column=0, rowspan=2, padx=(10, 10), pady=10)
+        title = th.label(row, _short(item["title"], 28), "strong")
+        title.grid(row=0, column=1, sticky="w", pady=(9, 0), padx=(0, 10))
+        sub = th.label(row, f"{when}  ·  {t('main.lines', n=lines)}", "hint")
+        sub.grid(row=1, column=1, sticky="w", pady=(0, 9), padx=(0, 10))
+        for w in (row, tile, title, sub):
+            w.bind("<Button-1>", lambda _e, i=item["id"]: self._select(i))
+            w.bind("<Double-Button-1>", lambda _e: self.edit_item())
+            w.bind("<Enter>", lambda _e, r=row, i=item["id"]: self._paint_row(r, i, hover=True))
+            w.bind("<Leave>", lambda _e, r=row, i=item["id"]: self._paint_row(r, i))
+        self._paint_row(row, item["id"])
+        return row
+
+    def _paint_row(self, row: ctk.CTkFrame, item_id: str, hover: bool = False):
+        if item_id == self.selected_id:
+            row.configure(fg_color=th.TINT, border_width=2, border_color=th.FOCUS)
+        else:
+            row.configure(fg_color=th.WHITE, border_width=1, border_color=th.HOVER_BORDER if hover else th.BUBBLE_BORDER)
+
+    def _select(self, item_id: str):
+        if self.playback is not None or self.generating_id is not None or item_id == self.selected_id:
+            return
+        previous, self.selected_id = self.selected_id, item_id
+        for i in (previous, item_id):
+            if i in self.hist_rows:
+                self._paint_row(self.hist_rows[i], i)
         self.show_details()
 
     def current_item(self) -> dict | None:
         return self.store.get(self.selected_id) if self.selected_id else None
 
-    # -- channel (route) changes straight from the detail view; no regeneration needed
+    # ------------------------------------------------------------------ details
     def set_route(self, speaker: str, route: str):
         item = self.current_item()
         if not item or self.playback is not None or speaker not in item["speakers"]:
@@ -616,14 +743,14 @@ class App:
         self.route_boxes = []
         if not item or not item.get("speakers"):
             return
-        ttk.Label(self.route_frame, text=t("main.channels"), foreground="#555").pack(side="left", padx=(0, 8))
+        th.label(self.route_frame, t("main.channels"), "label").pack(side="left", padx=(0, 10))
         for name, cfg in item["speakers"].items():
-            label = name + (f" {NOISE_MARK}" if cfg.get("noise") else "")
-            ttk.Label(self.route_frame, text=label, font=("Segoe UI", 10, "bold")).pack(side="left")
+            text = _short(name, 18) + (f" {NOISE_MARK}" if cfg.get("noise") else "")
+            th.label(self.route_frame, text, "strong").pack(side="left")
             var = tk.StringVar(value=route_label(cfg["route"]))
-            box = ttk.Combobox(self.route_frame, textvariable=var, values=route_labels(), state="readonly", width=14)
-            box.pack(side="left", padx=(4, 16))
-            box.bind("<<ComboboxSelected>>", lambda _e, n=name, v=var: self.set_route(n, route_from_label(v.get())))
+            box = th.select(self.route_frame, var, route_labels(), width=150,
+                            command=lambda n=name, v=var: self.set_route(n, route_from_label(v.get())))
+            box.pack(side="left", padx=(8, 18))
             self.route_boxes.append(box)
 
     def show_details(self):
@@ -631,19 +758,22 @@ class App:
         item = self.current_item()
         self._build_route_bar(item)
         if not item:
-            self.title_lbl.config(text=t("main.none_selected"))
-            self.info_lbl.config(text=t("main.start_hint"), foreground="#555")
+            self.title_lbl.configure(text=t("main.none_selected"))
+            self.info_lbl.configure(text=t("main.start_hint"))
+            self.ready_chip.grid_remove()
             self._update_buttons()
             return
         ready = not engine.needs_generation(item, self.store.item_dir(item["id"]))
         segments = item["segments"] if ready else engine.parse_transcript(item["transcript"])
         lines = sum(1 for s in segments if "text" in s)
-        self.title_lbl.config(text=item["title"])
+        self.title_lbl.configure(text=_short(item["title"], 60))
+        self.ready_chip.grid()
         if ready:
-            self.info_lbl.config(text=t("main.ready", lines=lines, dur=fmt_time(engine.total_duration(item))),
-                                 foreground="#1b7f3b")
+            self.info_lbl.configure(text=t("main.ready", lines=lines, dur=fmt_time(engine.total_duration(item))))
+            th.set_chip(self.ready_chip, "✓ " + t("main.ready_chip"), "success")
         else:
-            self.info_lbl.config(text=t("main.stale", lines=lines), foreground="#a15c00")
+            self.info_lbl.configure(text=t("main.stale", lines=lines))
+            th.set_chip(self.ready_chip, t("main.stale_chip"), "warning")
         for i, s in enumerate(segments):
             if "pause" in s:
                 self.tree.insert("", "end", iid=str(i), values=(i + 1, "", "", t("main.pause_row", s=f"{s['pause']:g}"), ""),
@@ -667,16 +797,15 @@ class App:
     def _update_buttons(self):
         busy = self.playback is not None or self.generating_id is not None
         has = self.current_item() is not None
-        self.btn_new.state(["disabled"] if busy else ["!disabled"])
-        for b in (self.btn_edit, self.btn_delete):
-            b.state(["!disabled"] if has and not busy else ["disabled"])
-        self.btn_play.state(["!disabled"] if has and not busy else ["disabled"])
-        self.btn_pause.state(["!disabled"] if self.playback else ["disabled"])
-        self.btn_stop.state(["!disabled"] if busy else ["disabled"])
-        self.history.config(state="disabled" if busy else "normal")
+        th.set_enabled(self.btn_new, not busy)
+        th.set_enabled(self.btn_edit, has and not busy)
+        th.set_enabled(self.btn_delete, has and not busy)
+        th.set_enabled(self.btn_play, has and not busy)
+        th.set_enabled(self.btn_pause, self.playback is not None)
+        th.set_enabled(self.btn_stop, busy)
         for box in self.route_boxes:
-            box.state(["disabled"] if self.playback else ["!disabled", "readonly"])
-        self.btn_pause.config(text=t("main.resume") if self.playback and self.playback.paused else t("main.pause"))
+            box.configure(state="disabled" if self.playback else "readonly")
+        self.btn_pause.configure(text=t("main.resume") if self.playback and self.playback.paused else t("main.pause"))
 
     # ------------------------------------------------------------------ editing
     def new_item(self):
@@ -715,7 +844,7 @@ class App:
         self.play_after_generation = then_play
         self.cancel_gen = threading.Event()
         self.status_var.set(t("status.generating"))
-        self.progress.config(value=0, maximum=100)
+        self._set_progress(0)
         self._update_buttons()
 
         def work():
@@ -756,10 +885,11 @@ class App:
             if not messagebox.askyesno(t("play.same_title"), t("play.same")):
                 return
         delay = int(_float(self.delay_var, 3, 0, 60))
+        self.delay_var.set(str(delay))
         self.store.settings["start_delay"] = delay
         self.store.save_settings()
         self.total = engine.total_duration(item)
-        self.progress.config(value=0, maximum=max(self.total, 0.1))
+        self._set_progress(0)
         self.playback = player.Playback(item, self.store.item_dir(item["id"]), devices, delay, self.events, start)
         self.playback.start()
         self._update_buttons()
@@ -783,13 +913,18 @@ class App:
                 self._handle(kind, payload)
         except queue.Empty:
             pass
+        except tk.TclError:  # window is being destroyed
+            return
         if self.playback is not None and self.playback.is_alive():
             el = self.playback.elapsed
-            self.progress.config(value=min(el, self.total))
+            self._set_progress(el / self.total if self.total else 0)
+            timer = f"{fmt_time(el)} / {fmt_time(self.total)}"
             if self.playback.paused:
-                self.status_var.set(t("status.paused", el=fmt_time(el), total=fmt_time(self.total)))
+                self.status_var.set(t("status.paused_short"))
+                self._set_live(False, timer)
             elif el > 0 or self._last_kind == "segment":
-                self.status_var.set(t("status.playing", el=fmt_time(el), total=fmt_time(self.total)))
+                self.status_var.set(t("status.playing_short"))
+                self._set_live(True, timer)
         self.root.after(100, self._poll)
 
     _last_kind = ""
@@ -803,15 +938,16 @@ class App:
         elif kind == "finished":
             self.playback = None
             self._highlight(None)
+            self._set_live(False)
             self.status_var.set(t("status.stopped") if payload else t("status.finished"))
             if not payload:
-                self.progress.config(value=self.progress["maximum"])
+                self._set_progress(1)
             self._update_buttons()
         elif kind == "error":
             messagebox.showerror(t("play.error_title"), payload)
         elif kind == "gen_progress":
             n, total = payload
-            self.progress.config(value=n, maximum=total)
+            self._set_progress(n / total if total else 0)
             self.status_var.set(t("status.generating_n", n=n, total=total))
         elif kind == "gen_done":
             self.store.save_item(payload, bump=False)
@@ -823,7 +959,7 @@ class App:
         elif kind == "gen_cancelled":
             self.generating_id = None
             self.status_var.set(t("status.gen_cancelled"))
-            self.progress.config(value=0)
+            self._set_progress(0)
             self.show_details()
         elif kind == "gen_error":
             self.generating_id = None
@@ -883,29 +1019,30 @@ class App:
 
 # =========================================================================== download dialogs
 
-class ProgressDialog(tk.Toplevel):
+class ProgressDialog(ctk.CTkToplevel):
     """Modal progress window running `job(progress, cancel)` in a background thread."""
 
     def __init__(self, parent, title: str, text: str, job, on_done):
-        super().__init__(parent)
+        super().__init__(parent, fg_color=th.PANEL)
+        th.set_window_icon(self)
         self.title(title)
         self.resizable(False, False)
         self.protocol("WM_DELETE_WINDOW", self._cancel)
         self.cancel = threading.Event()
         self.on_done = on_done
         self.result: tuple | None = None
-        frm = ttk.Frame(self, padding=18)
-        frm.pack(fill="both", expand=True)
-        ttk.Label(frm, text=text, wraplength=440, justify="left").pack(anchor="w")
-        self.bar = ttk.Progressbar(frm, length=440, mode="determinate", maximum=1)
-        self.bar.pack(pady=(14, 6))
-        self.lbl = ttk.Label(frm, text=t("dl.starting"), foreground="#555")
-        self.lbl.pack(anchor="w")
-        ttk.Button(frm, text=t("dl.cancel"), command=self._cancel).pack(anchor="e", pady=(10, 0))
+        box = th.card(self)
+        box.pack(fill="both", expand=True, padx=16, pady=16)
+        th.label(box, text, "strong", wraplength=420).pack(anchor="w", padx=18, pady=(16, 0))
+        self.bar = th.progress(box, width=420)
+        self.bar.pack(padx=18, pady=(14, 6))
+        self.lbl = th.label(box, t("dl.starting"), "hint")
+        self.lbl.pack(anchor="w", padx=18)
+        th.button(box, t("dl.cancel"), self._cancel, "secondary", "sm").pack(anchor="e", padx=18, pady=(10, 16))
         self._progress = (0, 0)
         if parent.winfo_viewable():
             self.transient(parent)
-        self.grab_set()
+        _grab_when_visible(self)
 
         def run():
             try:
@@ -921,18 +1058,21 @@ class ProgressDialog(tk.Toplevel):
     def _tick(self):
         done, total = self._progress
         if total:
-            self.bar.config(maximum=total, value=done)
-            self.lbl.config(text=f"{done / 1e6:,.0f} / {total / 1e6:,.0f} MB  ({done * 100 // total}%)")
+            self.bar.set(done / total)
+            self.lbl.configure(text=f"{done / 1e6:,.0f} / {total / 1e6:,.0f} MB  ({done * 100 // total}%)")
         if self.result is None:
             self.after(150, self._tick)
             return
-        self.grab_release()
+        try:
+            self.grab_release()
+        except tk.TclError:
+            pass
         self.destroy()
         self.on_done(*self.result)
 
     def _cancel(self):
         self.cancel.set()
-        self.lbl.config(text=t("dl.cancelling"))
+        self.lbl.configure(text=t("dl.cancelling"))
 
 
 class UpdateDialog:
@@ -956,7 +1096,7 @@ class UpdateDialog:
             self.app.status_var.set(t("update.cancelled"))
 
 
-def ensure_models(root: tk.Tk) -> bool:
+def ensure_models(root) -> bool:
     """First run: download the TTS model (~340 MB). Returns False if the user gives up."""
     if not models.missing():
         return True
@@ -984,8 +1124,15 @@ def selftest(out_path: str) -> int:
         phonemes = Tokenizer().phonemize("Good morning, how are you feeling today?", "en-us")
         assert phonemes.strip(), "empty phonemes"
         beds = {k: round(float(abs(noise.load(k)).max()), 2) for k in noise.NOISE_TYPES if k != "custom"}
+        th.load_fonts()
+        root = ctk.CTk()
+        th.init(root)
+        fonts_ok = th.FONT == "Inter"
+        root.destroy()
+        assert th.ICON_FILE.exists() and th.LOGO_FILE.exists(), "icon assets missing"
         lines = [f"OK {__version__}", f"phonemes: {phonemes}",
-                 f"portaudio: {sounddevice.get_portaudio_version()[1]}", f"noise beds: {beds}"]
+                 f"portaudio: {sounddevice.get_portaudio_version()[1]}", f"noise beds: {beds}",
+                 f"ui: customtkinter {ctk.__version__}, font Inter={fonts_ok}"]
         if not models.missing():
             audio = engine.Engine().synth("Self test.", "af_heart")
             lines.append(f"tts: {len(audio) / engine.SAMPLE_RATE:.2f}s")
@@ -1003,13 +1150,14 @@ def main():
         sys.exit(selftest(sys.argv[2]))
     store = Store()
     set_language(store.settings.get("language", "en"))
-    try:
-        ctypes.windll.shcore.SetProcessDpiAwareness(1)  # crisp text on high-DPI screens
+    try:  # own taskbar group/icon instead of python.exe's when run from source
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Ceiba.TranscriptSimulator")
     except Exception:
         pass
-    root = tk.Tk()
-    tkfont.nametofont("TkDefaultFont").configure(family="Segoe UI", size=10)
-    tkfont.nametofont("TkTextFont").configure(family="Segoe UI", size=10)
+    th.load_fonts()
+    root = ctk.CTk()
+    th.init(root)
+    th.set_window_icon(root)
     root.withdraw()
     if not ensure_models(root):
         root.destroy()

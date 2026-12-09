@@ -1,4 +1,4 @@
-# Transcript Simulator
+﻿# Transcript Simulator
 
 Plays an English transcript as if it were spoken **into your microphone** (through a virtual
 audio cable), and optionally speaks the other party **through your speakers** — for testing
@@ -90,12 +90,15 @@ py -V:3.13 -m venv .venv
 
 | Dosya | İçerik |
 |---|---|
-| `app.py` | Arayüz (tkinter), model indirme, güncelleme penceresi |
+| `app.py` | Arayüz (customtkinter), model indirme, güncelleme penceresi |
+| `theme.py` | Ceiba Buddy tasarım token'ları (renkler, Inter fontu, buton/kart/alan bileşenleri) |
+| `i18n.py` / `noise.py` | İngilizce-Türkçe metinler / arka plan gürültüsü |
 | `engine.py` | Transcript ayrıştırma, Kokoro TTS, ses üretimi ve önbellek |
 | `player.py` | Cihaz listesi ve kanallara göre oynatma |
 | `storage.py` | Kayıtlar ve ayarlar |
 | `models.py` / `updater.py` | Model indirme (SHA-256 doğrulamalı) / GitHub Releases'tan güncelleme |
 | `installer/` | Inno Setup betiği ve VB-Cable kurulum betiği |
+| `tools/` | `make_icon.py` (ikon), `make_babble.py` (kalabalık uğultusu) |
 | `build.ps1` | PyInstaller + self-test + Inno Setup → `dist\TranscriptSimulator-Setup-x.y.z.exe` |
 
 ## Yeni sürüm yayınlama

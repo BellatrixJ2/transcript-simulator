@@ -29,6 +29,9 @@ CloseApplications=yes
 RestartApplications=no
 UninstallDisplayIcon={app}\{#AppExe}
 SetupIconFile=..\assets\app.ico
+; Tell Explorer to refresh icons when setup finishes, so machines updating from a build with
+; the old (PyInstaller default) icon don't keep showing it from the icon cache.
+ChangesAssociations=yes
 UninstallDisplayName={#AppName}
 SetupLogging=yes
 

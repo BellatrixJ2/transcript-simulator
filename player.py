@@ -62,14 +62,29 @@ def _stream_kwargs(device: int) -> dict:
     return kwargs
 
 
-def play_once(audio: np.ndarray, device: int | None) -> None:
-    """Blocking playback of a short clip (voice preview); call from a worker thread."""
-    with com_thread():
+class PreviewMixer:
+    """Voice / noise previews. Call only from the UI thread.
+
+    One long-lived stream per device; a preview started while another is still playing is
+    mixed on top of it (so a voice can be heard over the noise). sd.play() is deliberately
+    not used: it shares one global stream, and overlapping calls from different threads
+    close the same PortAudio stream twice, which corrupts the heap and kills the process.
+    """
+
+    def __init__(self):
+        self._outs: dict[int, DeviceOut] = {}
+
+    def play(self, audio: np.ndarray, device: int | None) -> None:
         if device is None:
-            sd.play(audio, SAMPLE_RATE, blocking=True)
-        else:
-            kw = _stream_kwargs(device)
-            sd.play(audio, SAMPLE_RATE, device=device, extra_settings=kw.get("extra_settings"), blocking=True)
+            device = output_devices()[1]
+        if device not in self._outs:
+            self._outs[device] = DeviceOut(device)
+        self._outs[device].mix(audio)
+
+    def close(self) -> None:
+        for out in self._outs.values():
+            out.close()
+        self._outs.clear()
 
 
 class DeviceOut:
@@ -101,6 +116,16 @@ class DeviceOut:
     def play(self, audio: np.ndarray) -> None:
         with self._lock:
             self._buf, self._pos = audio, 0
+            self.done.clear()
+
+    def mix(self, audio: np.ndarray) -> None:
+        """Add `audio` on top of whatever is still playing."""
+        with self._lock:
+            rest = self._buf[self._pos:] if self._buf is not None else np.zeros(0, np.float32)
+            out = np.zeros(max(len(rest), len(audio)), np.float32)
+            out[:len(rest)] += rest
+            out[:len(audio)] += audio
+            self._buf, self._pos = np.clip(out, -1.0, 1.0), 0
             self.done.clear()
 
     def stop(self) -> None:

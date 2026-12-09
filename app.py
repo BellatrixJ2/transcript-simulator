@@ -292,6 +292,7 @@ class App:
         self.voice_labels = [engine.voice_label(v) for v in self.voice_names]
         self.voice_by_label = dict(zip(self.voice_labels, self.voice_names))
         self.devices: list[tuple[int, str]] = []
+        self.preview_mixer = player.PreviewMixer()
 
         root.title(f"{APP_NAME} {__version__}")
         root.geometry("1100x720")
@@ -507,6 +508,7 @@ class App:
     def refresh_devices(self, rescan: bool = True):
         if rescan and self.playback is None:
             try:
+                self.preview_mixer.close()  # streams must be closed before PortAudio restarts
                 player.reinit_devices()
             except Exception:
                 pass
@@ -839,6 +841,11 @@ class App:
                 messagebox.showerror(t("update.title"), t("update.check_failed", err=msg))
         elif kind == "vbcable_done":
             self._on_vbcable_done(payload)
+        elif kind == "preview":
+            try:
+                self.preview_mixer.play(*payload)
+            except Exception as e:
+                messagebox.showerror(t("play.error_title"), str(e))
 
     # ------------------------------------------------------------------ previews
     def _preview_device(self) -> int | None:
@@ -846,11 +853,12 @@ class App:
         return device if device is not None else self._device_index("speaker")
 
     def _play_preview(self, make_audio):
+        """Audio is made in a worker thread; the device is driven from the UI thread only."""
         device = self._preview_device()
 
         def work():
             try:
-                player.play_once(make_audio(), device)
+                self.events.put(("preview", (make_audio(), device)))
             except Exception as e:
                 self.events.put(("error", str(e)))
 
@@ -869,6 +877,7 @@ class App:
             self.playback.join(timeout=1)
         if self.generating_id:
             self.cancel_gen.set()
+        self.preview_mixer.close()
         self.root.destroy()
 
 
